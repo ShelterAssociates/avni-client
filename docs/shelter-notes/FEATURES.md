@@ -362,7 +362,12 @@ subject type; trim it afterwards in the admin.
 Shelter admin → **Avni → Avni app releases** → add a row: **minimum version** (e.g. `2.5.0`),
 optionally **latest version**, and the **message** phones show. The newest active row is the one
 sent. Phones pick it up at their next sync. To lift a block, switch the row off. Version numbers are
-dotted numbers only. Needs the server change from branch `feature/avni-app-min-version` deployed.
+dotted numbers only. The server side is in production (branch `feature/avni-app-min-version`, merged 2026-11-28); with no row added, no phone is ever blocked.
+
+**Rolling out a new version.** Only phones already on 2.5.0 or later have this check, so the move
+to 2.5.0 itself has to happen by hand (WhatsApp). Phones on older versions never ask and are never
+blocked. Send the new APK first, and add the minimum-version row only once most phones run it: a
+minimum higher than a phone's version closes that phone until it is updated.
 
 ---
 

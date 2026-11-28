@@ -39,7 +39,13 @@ Because the check runs only after a successful sync, the phone has nothing unsen
 (stored answer, the open screen told at once, last answer kept on failure, nothing before the
 first check, the GIS key sent).
 
+## Rolling out
+
+The server side is in production as of 28 November 2026. Old builds (before 2.5.0) never call the
+endpoint, so they keep working and can never be blocked; the move to 2.5.0 has to be by hand. Add
+an *Avni app releases* row only once most phones run the version it names.
+
 ## Not verified
 
-The block screen itself has not been seen on a phone: it needs the server change deployed and a
-release row set above the installed version.
+The block screen itself has not been seen on a phone: it needs a release row set above the
+installed version.

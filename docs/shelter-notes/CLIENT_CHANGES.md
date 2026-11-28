@@ -235,7 +235,7 @@ Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (291 
 
 **`POST /component/map_subject_to_structure/`** `{"subject_uuid","structure_id","avni_uuid"}` → upserts `SubjectStructureMapping` (component resolved from `Structure`/`HouseBaseLayer` by house number, accepting `35` and `0035`).
 
-**`GET /component/avni_app_status/`** → `{min_version, latest_version, message}` from the newest active `avni.AvniAppRelease` (all `null` when none). Admin: Avni → *Avni app releases*. Shelter branch `feature/avni-app-min-version` (from `live`), commit `8922473f`; deploy with `makemigrations`/`migrate avni` (migrations are generated per server and git-ignored).
+**`GET /component/avni_app_status/`** → `{min_version, latest_version, message}` from the newest active `avni.AvniAppRelease` (all `null` when none). Admin: Avni → *Avni app releases*. Shelter branch `feature/avni-app-min-version` (from `live`), commit `8922473f`, in production since 2026-11-28 (`makemigrations`/`migrate avni`; migrations are generated per server and git-ignored). Builds before 2.5.0 never call it, so they cannot be blocked: add a release row only once most phones run the version it names.
 
 ### 5.2 Model / migration
 `avni.AvniMapFilter` (migration `avni/migrations/0002_avnimapfilter.py`): `question` FK → `AvniFormQuestion` (the cached Avni form questions; limited to coded, active), derived `concept_uuid` (unique) / `concept_name`, `order`, `is_active`. `on_delete=PROTECT`.
