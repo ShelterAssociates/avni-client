@@ -284,6 +284,15 @@ Known root causes fixed along the way: stale `android/build/generated/autolinkin
 - Release: export the four `AVNI_APK_SIGNING` values from `~/Shelter/app/shelter/local_settings.py` as env vars, then `versionName=1.0.0 versionCode=1000 make create_apk flavor=generic`. Output: per-ABI APKs in `android/app/build/outputs/apk/generic/release/` (send `arm64-v8a`, keep `armeabi-v7a` for old phones). Increase `versionCode` every release.
 - Signing: `android/app/shelter-generic-release-key.keystore` (git-ignored, backup in `~/Shelter/app/shelter/keys/`), alias `shelter-avni`, `KEY_STORE_PREFIX=shelter-`. Never lose it; never change it.
 - First release: **1.0.0 / versionCode 8389608**, built 19 Sep 2026 from commit `adeb91b05`.
+- `versionCode` convention since 2.5.0: `1` + two digits per part of `versionName` (2.5.0 → `versionCode=1020500`, stored as 8×1048576 + 1020500 = **9409108**). Always higher than every earlier Shelter build, so phones accept it as an update.
+- Release config: `GIS_SERVER_URL=https://app.shelter-associates.org GIS_API_KEY=<key> make as_prod flavor=generic` — check `src/framework/Config.js` shows `server.avniproject.org`, the production GIS URL and the release commit before building.
+- Releases are kept in `~/avni/releases/<version>/` (renamed per-ABI APKs, `SHA256SUMS`, `RELEASE_NOTES.md`) and tagged `shelter-<version>` on `shelter-master`.
+
+| Release | Date | versionCode | Commit | Notes |
+|---|---|---|---|---|
+| 1.0.0 | 2026-09-19 | 8389608 | `adeb91b05` | first release |
+| 1.2.1 | — | — | — | not recorded |
+| 2.5.0 | 2026-11-28 | 9409108 | `d412671c9` | Avni 18.3, Subject questions from the map, filter cleanup, minimum app version. Signed cert SHA-256 `5d8d7673…d9dcce`; 16 KB alignment check passed |
 
 ---
 
