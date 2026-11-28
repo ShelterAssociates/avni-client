@@ -39,10 +39,27 @@ function makeProxy({rows = [{uuid: "a"}, {uuid: "b"}, {uuid: "c"}], extra = {}} 
         const limit = sql.match(/LIMIT\s+(\d+)/i);
         return limit ? rows.slice(0, Number(limit[1])) : rows;
     });
+    const hydrate = jest.fn((schemaName, row) => ({...row}));
+    // Rows load through a lazy group since #2080; build each one on first read, as the real
+    // LazyGroup does, so .length still executes the query and a read still hydrates.
     const hydrator = {
         beginHydrationSession: jest.fn(),
         endHydrationSession: jest.fn(),
-        hydrate: jest.fn((schemaName, row) => ({...row}))
+        hydrate,
+        createLazyGroup: jest.fn((schemaName, rows) => {
+            const built = [];
+            return {
+                size: rows.length,
+                buildAt(index) {
+                    if (index < 0 || index >= rows.length) return null;
+                    if (!(index in built)) built[index] = hydrate(schemaName, rows[index], {});
+                    return built[index];
+                },
+                buildAll() {
+                    return rows.map((row, index) => this.buildAt(index));
+                },
+            };
+        }),
     };
     const proxy = SqliteResultsProxy.create({
         schemaName: "Individual",
@@ -260,5 +277,48 @@ describe("RuleEvaluationService.recordWorkListUpdationFailure — null workLists
         assert.equal(args[3], "WorkListUpdation");
         assert.equal(args[5], "WorkList");
         assert.equal(args[6], "wi-1", "entityUUID falls back to workItem.id");
+    });
+});
+
+describe("RuleEvaluationService — lazy scope around rules and line lists", () => {
+    function scopedService() {
+        const svc = makeService();
+        const calls = [];
+        svc.db = {
+            beginLazyScope: jest.fn(() => calls.push("begin")),
+            endLazyScope: jest.fn(() => calls.push("end")),
+        };
+        return {svc, calls};
+    }
+
+    it("runs a rule inside a lazy scope", () => {
+        const {svc, calls} = scopedService();
+        const result = svc.runEvalRule(() => { calls.push("rule"); return 3; }, {}, "label");
+
+        assert.equal(result, 3);
+        assert.deepEqual(calls, ["begin", "rule", "end"]);
+    });
+
+    it("ends the scope when the rule throws", () => {
+        const {svc, calls} = scopedService();
+
+        assert.throws(() => svc.runEvalRule(() => { throw new Error("rule failed"); }, {}, "label"), "rule failed");
+        assert.deepEqual(calls, ["begin", "end"]);
+    });
+
+    it("runs a card's line-list function inside a lazy scope", () => {
+        const {svc, calls} = scopedService();
+        svc.executeDashboardCardRule = () => ({lineListFunction: () => { calls.push("lineList"); return ["row"]; }});
+
+        const rows = svc.getDashboardCardQueryResult({nested: false, uuid: "rc", name: "card"}, null);
+
+        assert.deepEqual(rows, ["row"]);
+        assert.deepEqual(calls, ["begin", "lineList", "end"]);
+    });
+
+    it("leaves a Realm database, which has no lazy scope, alone", () => {
+        const svc = makeService();
+        svc.db = {};
+        assert.equal(svc.runEvalRule(() => 7, {}, "label"), 7);
     });
 });

@@ -367,6 +367,10 @@ class Parser {
             // field IN {value1, value2, ...}  — Realm IN syntax
             if (opToken?.type === TOKEN_TYPES.IN) {
                 this.consume(); // consume IN
+                // field IN $N — the argument is an array of values
+                if (this.peek()?.type === TOKEN_TYPES.PARAMETER) {
+                    return {type: "IN", field, param: this.consume()};
+                }
                 this.consume(TOKEN_TYPES.LBRACE);
                 const values = [];
                 while (this.peek()?.type !== TOKEN_TYPES.RBRACE) {
@@ -487,8 +491,16 @@ class SqlGenerator {
             // Embedded list/object (Observation, Point, etc.) stored as JSON column on parent table.
             // e.g., "observations.valueJSON" → search within the parent's "observations" JSON text column.
             // Remaining path parts (e.g., "valueJSON") are ignored since the JSON is searched as text.
+            // A comparison needs them to test each list element, as Realm does (see visitComparison).
             if (targetSchema && EMBEDDED_SCHEMA_NAMES.has(targetSchema)) {
-                return {column: `${currentAlias}."${camelToSnake(propName)}"`, needsJoin: false};
+                const column = `${currentAlias}."${camelToSnake(propName)}"`;
+                if (propSchema.type !== "list") return {column, needsJoin: false};
+                const elementPath = parts.slice(i + 1);
+                if (elementPath[0].startsWith("@")) {
+                    return {column: this._embeddedListSize(fieldPath, column, elementPath), needsJoin: false};
+                }
+                this._assertStoredInElement(fieldPath, targetSchema, elementPath);
+                return {column, needsJoin: false, embeddedList: {column, jsonPath: `$.${elementPath.join(".")}`}};
             }
 
             // A path ending "<link>.uuid" looks like it could skip the JOIN and read the
@@ -549,6 +561,38 @@ class SqlGenerator {
         return camelToSnake(propName);
     }
 
+    _embeddedListSize(fieldPath, column, elementPath) {
+        if (elementPath.length !== 1 || !["@count", "@size"].includes(elementPath[0])) {
+            throw new UnsupportedRealmQueryError(fieldPath, "aggregate on an embedded list");
+        }
+        return `COALESCE(json_array_length(${column}), 0)`;
+    }
+
+    // An embedded element keeps its own fields, nested embedded objects, and only the uuid of a linked
+    // object, so a path past a link's uuid (e.g. concept.keyValues.key) can't match in SQL.
+    _assertStoredInElement(fieldPath, elementSchemaName, elementPath) {
+        let schemaName = elementSchemaName;
+        for (let j = 0; j < elementPath.length; j++) {
+            const properties = this.schemaMap.get(schemaName)?.properties;
+            if (_.isEmpty(properties)) return;
+            const propSchema = properties[elementPath[j]];
+            const rawType = normalizeRealmType(typeof propSchema === "object" ? propSchema.type : propSchema);
+            const type = typeof rawType === "string" && rawType.endsWith("[]") ? "list" : rawType;
+            const isLast = j === elementPath.length - 1;
+            if (propSchema === undefined || type === "list" || (type !== "object" && !isLast)) {
+                throw new UnsupportedRealmQueryError(fieldPath, "path not stored in an embedded list element");
+            }
+            if (type !== "object") return;
+            if (EMBEDDED_SCHEMA_NAMES.has(propSchema.objectType)) {
+                if (isLast) throw new UnsupportedRealmQueryError(fieldPath, "comparison with a whole embedded object");
+                schemaName = propSchema.objectType;
+                continue;
+            }
+            if (j + 2 === elementPath.length && elementPath[j + 1] === "uuid") return;
+            throw new UnsupportedRealmQueryError(fieldPath, "path past a linked object's uuid in an embedded list element");
+        }
+    }
+
     _findChildFkColumn(parentSchemaName, childSchemaName) {
         return childFkColumn(parentSchemaName, childSchemaName, this.schemaMap);
     }
@@ -581,8 +625,9 @@ class SqlGenerator {
     }
 
     visitComparison(node) {
-        const {column} = this.resolveField(node.field);
+        const {column, embeddedList} = this.resolveField(node.field);
         const op = node.op === "<>" ? "!=" : node.op;
+        if (embeddedList) return this._visitEmbeddedListComparison(embeddedList, op, node.value);
 
         if (node.value.type === TOKEN_TYPES.NULL) {
             return op === "=" ? `${column} IS NULL` : `${column} IS NOT NULL`;
@@ -590,6 +635,15 @@ class SqlGenerator {
 
         const valuePlaceholder = this.resolveValue(node.value);
         return `${column} ${op} ${valuePlaceholder}`;
+    }
+
+    // Realm matches a list path when any element matches; comparing the whole JSON column matches nothing.
+    _visitEmbeddedListComparison({column, jsonPath}, op, valueToken) {
+        const element = `json_extract(jobs.value, '${jsonPath}')`;
+        const condition = valueToken.type === TOKEN_TYPES.NULL
+            ? `${element} ${op === "=" ? "IS NULL" : "IS NOT NULL"}`
+            : `${element} ${op} ${this.resolveValue(valueToken)}`;
+        return `EXISTS (SELECT 1 FROM json_each(${column}) AS jobs WHERE ${condition})`;
     }
 
     visitStringOp(node) {
@@ -647,11 +701,27 @@ class SqlGenerator {
 
     visitIn(node) {
         const {column} = this.resolveField(node.field);
+        if (node.param) return this._visitInArrayParam(column, node.param.value);
         if (node.values.length === 0) {
             return "1=0"; // empty IN → always false
         }
         const placeholders = node.values.map(v => this.resolveValue(v)).join(", ");
         return `${column} IN (${placeholders})`;
+    }
+
+    // One JSON parameter instead of one per value: a catchment-wide list can exceed SQLite's bound-parameter limit.
+    _visitInArrayParam(column, idx) {
+        const values = this.args[idx];
+        if (!Array.isArray(values)) {
+            throw new Error(`IN $${idx} expects an array argument`);
+        }
+        // SQL IN never matches NULL; Realm does when the array holds one.
+        const present = values.filter(v => !_.isNil(v));
+        const matchesNull = present.length < values.length;
+        if (present.length === 0) return matchesNull ? `${column} IS NULL` : "1=0";
+        this.params.push(JSON.stringify(present.map(toBindValue)));
+        const inList = `${column} IN (SELECT value FROM json_each(?))`;
+        return matchesNull ? `(${inList} OR ${column} IS NULL)` : inList;
     }
 
 }
@@ -693,9 +763,15 @@ function splitTopLevelAnd(query) {
     let start = 0;
     const upper = query.toUpperCase();
 
+    let quote = null;
+
     for (let i = 0; i < query.length; i++) {
         const ch = query[i];
-        if (ch === '(' || ch === '[') {
+        if (quote) {
+            if (ch === quote && query[i - 1] !== '\\') quote = null;
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '(' || ch === '[') {
             depth++;
         } else if (ch === ')' || ch === ']') {
             depth--;
@@ -729,6 +805,70 @@ function splitTopLevelAnd(query) {
     }
 
     return clauses;
+}
+
+// Index of the bracket closing the one at `open`, skipping quoted strings; -1 if unbalanced.
+function closingParenIndex(query, open) {
+    let depth = 0;
+    let quote = null;
+    for (let i = open; i < query.length; i++) {
+        const ch = query[i];
+        if (quote) {
+            if (ch === quote && query[i - 1] !== '\\') quote = null;
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '(') {
+            depth++;
+        } else if (ch === ')') {
+            depth--;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+// RealmQueryService.andQuery/orQuery wrap every composed predicate as "( … )".
+function stripOuterParens(query) {
+    let stripped = query.trim();
+    while (stripped.startsWith('(') && closingParenIndex(stripped, 0) === stripped.length - 1) {
+        stripped = stripped.slice(1, -1).trim();
+    }
+    return stripped;
+}
+
+// Split on top-level OR / ||, respecting brackets and quoted strings.
+function splitTopLevelOr(query) {
+    const branches = [];
+    let depth = 0;
+    let quote = null;
+    let start = 0;
+    const upper = query.toUpperCase();
+    for (let i = 0; i < query.length; i++) {
+        const ch = query[i];
+        if (quote) {
+            if (ch === quote && query[i - 1] !== '\\') quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '(' || ch === '[') {
+            depth++;
+        } else if (ch === ')' || ch === ']') {
+            depth--;
+        } else if (depth === 0) {
+            const isWordOr = upper.substring(i, i + 2) === 'OR' &&
+                (i === 0 || /\s/.test(query[i - 1])) &&
+                (i + 2 >= query.length || /\s/.test(query[i + 2]));
+            const isPipeOr = ch === '|' && query[i + 1] === '|';
+            if (isWordOr || isPipeOr) {
+                branches.push(query.substring(start, i).trim());
+                start = i + 2;
+                i += 1;
+            }
+        }
+    }
+    branches.push(query.substring(start).trim());
+    return branches.filter(branch => branch.length > 0);
 }
 
 // ──────────────── Public API ────────────────
@@ -815,10 +955,20 @@ class RealmQueryParser {
                 }
             }
 
+            const unwrapped = stripOuterParens(trimmed);
+            if (splitTopLevelOr(unwrapped).length > 1) {
+                const composite = this._tryTranslateComposite(unwrapped, args, rootSchemaName, schemaMap, aliasOffset);
+                if (composite) {
+                    // As a row filter SQLite can't serve OR branches from indexes, so rows keep the order the JS fallback gave.
+                    return {where: `(CASE WHEN ${composite.where} THEN 1 ELSE 0 END) = 1`, params: composite.params, joins: composite.joins, unsupported: false, limit: limitValue};
+                }
+            }
+
             // Try partial parsing: split on top-level AND, translate supported clauses to SQL,
             // route JS-fallback clauses (SUBQUERY, TRUEPREDICATE, @count, etc.) to
             // JsFallbackFilterEvaluator for post-hydration filtering.
-            const partialResult = this._parsePartial(trimmed, args, rootSchemaName, schemaMap, aliasOffset);
+            // Splitting an untranslated "A AND B OR C" on AND would give A AND (B OR C), so keep it whole.
+            const partialResult = this._parsePartial(splitTopLevelOr(unwrapped).length > 1 ? trimmed : unwrapped, args, rootSchemaName, schemaMap, aliasOffset);
             if (partialResult) {
                 partialResult.limit = limitValue;
                 return partialResult;
@@ -903,7 +1053,7 @@ class RealmQueryParser {
      *   - a condition referencing an unqualified property not on the child schema (child-scoping guard);
      *   - a dot-path condition that would need a SQL JOIN inside the bare subquery;
      *   - a multi-hop (family C) SUBQUERY with an @count comparison other than >0 / ==0 (can't correlate to t0);
-     *   - an OR that mixes an outer-object predicate with a SUBQUERY (cross-scope; not a single IN).
+     *   - an OR that mixes an outer-object predicate with a SUBQUERY (cross-scope; not a single IN) — _tryTranslateComposite translates that one level up, as an OR of separate clauses.
      *
      * @returns {{ where: string, params: Array, joins: Array }} | null
      */
@@ -1276,7 +1426,7 @@ class RealmQueryParser {
      * Supported condition patterns within the SUBQUERY:
      *   $obs.concept.uuid = "uuid"       → json_extract(jobs.value, '$.concept.uuid') = ?
      *   $obs.valueJSON contains "text"    → jobs.value LIKE '%text%'
-     *   $obs.concept.name = "name"        → json_extract(jobs.value, '$.concept.name') = ?
+     *   $obs.concept.name = "name"        → json_extract(jobs.value, '$.concept.uuid') IN (SELECT "uuid" FROM concept WHERE "name" = ?)
      *   Combined with AND/OR
      *
      * @returns {{ where: string, params: Array }} | null
@@ -1414,7 +1564,7 @@ class RealmQueryParser {
      *
      * Patterns:
      *   concept.uuid = "uuid"          → json_extract(jobs.value, '$.concept.uuid') = ?
-     *   concept.name = "name"          → json_extract(jobs.value, '$.concept.name') = ?
+     *   concept.name = "name"          → json_extract(jobs.value, '$.concept.uuid') IN (SELECT "uuid" FROM concept WHERE "name" = ?)
      *   valueJSON contains "text"      → jobs.value LIKE ?
      *   valueJSON CONTAINS[c] "text"   → jobs.value LIKE ?
      */
@@ -1428,6 +1578,9 @@ class RealmQueryParser {
             const jsonPath = '$.' + fieldPath;
             const sqlOp = (op === '==' || op === '=') ? '=' : (op === '!=' || op === '<>') ? '!=' : op;
             params.push(value);
+            if (fieldPath === 'concept.name') {
+                return this._observationConceptNameCondition(sqlOp === '=' ? 'IN' : 'NOT IN', '"name" = ?');
+            }
             return `json_extract(jobs.value, '${jsonPath}') ${sqlOp} ?`;
         }
 
@@ -1435,6 +1588,10 @@ class RealmQueryParser {
         const containsMatch = trimmed.match(/^([\w.]+)\s+contains(?:\[c\])?\s+(['"])(.*?)\2$/i);
         if (containsMatch) {
             const [, fieldPath, , value] = containsMatch;
+            if (fieldPath === 'concept.name') {
+                params.push(`%${value}%`);
+                return this._observationConceptNameCondition('IN', '"name" LIKE ?');
+            }
             if (fieldPath.toLowerCase() === 'valuejson') {
                 // valueJSON contains "text" → search in the raw JSON value
                 params.push(`%${value}%`);
@@ -1458,6 +1615,11 @@ class RealmQueryParser {
 
         // Unrecognized pattern — bail out
         return null;
+    }
+
+    // A stored answer keeps only its question's uuid, so the question's name is read from the concept table.
+    static _observationConceptNameCondition(membership, conceptWhere) {
+        return `json_extract(jobs.value, '$.concept.uuid') ${membership} (SELECT "uuid" FROM ${schemaNameToTableName("Concept")} WHERE ${conceptWhere})`;
     }
 
     /**
@@ -1505,6 +1667,51 @@ class RealmQueryParser {
             where: likeClauses.join(' AND '),
             params,
         };
+    }
+
+    // Translates a bracketed AND/OR of clauses whole, or returns null so the existing partial parse / JS fallback runs.
+    static _tryTranslateComposite(query, args, rootSchemaName, schemaMap, aliasOffset) {
+        const expression = stripOuterParens(query);
+        const branches = splitTopLevelOr(expression);
+        if (branches.length > 1) return this._translateAll(branches, " OR ", args, rootSchemaName, schemaMap, aliasOffset);
+        const conjuncts = splitTopLevelAnd(expression);
+        if (conjuncts.length > 1) return this._translateAll(conjuncts, " AND ", args, rootSchemaName, schemaMap, aliasOffset);
+        return this._translateClause(expression, args, rootSchemaName, schemaMap, aliasOffset);
+    }
+
+    static _translateAll(parts, operator, args, rootSchemaName, schemaMap, aliasOffset) {
+        const wheres = [];
+        const params = [];
+        const joins = [];
+        let aliasCounter = aliasOffset;
+        for (const part of parts) {
+            const result = this._tryTranslateComposite(part, args, rootSchemaName, schemaMap, aliasCounter);
+            if (!result) return null;
+            wheres.push(`(${result.where})`);
+            params.push(...result.params);
+            joins.push(...result.joins);
+            aliasCounter = result.aliasCounter;
+        }
+        return {where: wheres.join(operator), params, joins, aliasCounter};
+    }
+
+    static _translateClause(clause, args, rootSchemaName, schemaMap, aliasOffset) {
+        if (/^SUBQUERY\s*\(/i.test(clause)) {
+            const translated = this._tryTranslateSubqueryToIn(clause, rootSchemaName, schemaMap, args)
+                || this._tryTranslateObservationSubquery(clause, rootSchemaName, schemaMap);
+            return translated ? {where: translated.where, params: translated.params, joins: [], aliasCounter: aliasOffset} : null;
+        }
+        if (requiresJsFallback(clause)) return null;
+        // SQL's "col != ?" is false for NULL where Realm and the fallback count it as not equal.
+        if (/(!=|<>)(?!\s*null\b)/i.test(clause)) return null;
+        try {
+            const generator = new SqlGenerator(schemaMap, rootSchemaName, args);
+            generator.aliasCounter = aliasOffset;
+            const result = generator.generate(new Parser(tokenize(clause)).parse());
+            return result.where ? {where: result.where, params: result.params, joins: result.joins, aliasCounter: generator.aliasCounter} : null;
+        } catch (e) {
+            return null;
+        }
     }
 
     static _parsePartial(query, args, rootSchemaName, schemaMap, aliasOffset) {
@@ -1652,5 +1859,5 @@ class RealmQueryParser {
     }
 }
 
-export {RealmQueryParser, UnsupportedRealmQueryError, camelToSnake, schemaNameToTableName, normalizeRealmType};
+export {RealmQueryParser, UnsupportedRealmQueryError, camelToSnake, schemaNameToTableName, normalizeRealmType, toBindValue};
 export default RealmQueryParser;

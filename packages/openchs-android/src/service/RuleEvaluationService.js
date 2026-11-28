@@ -1129,7 +1129,7 @@ class RuleEvaluationService extends BaseService {
             this.saveFailedRules(error, reportCard.uuid, '',
                 'ReportCard', reportCard.uuid, null, null);
             return reportCard.nested ?
-                reportCard.createNestedErrorResults(this.I18n.t("Error"), this.I18n.t("queryExecutionError"))
+                reportCard.createNestedErrorResults(this.I18n.t("Error"), `${this.I18n.t("queryExecutionError")}: ${_.get(error, "message", error)}`)
                 : ReportCardResult.create(this.I18n.t("Error"), this.I18n.t("queryExecutionError"), false, true);
         }
     }
@@ -1155,7 +1155,16 @@ class RuleEvaluationService extends BaseService {
     }
 
     getDashboardCardResult(reportCard, ruleInput) {
-        const queryResult = this.executeDashboardCardRule(reportCard, ruleInput);
+        return this.toDashboardCardResult(reportCard, this.executeDashboardCardRule(reportCard, ruleInput));
+    }
+
+    runLineListFunction(reportCard, lineListFunction) {
+        return this.withLazyScope(() => executeLineListFunction(lineListFunction, reportCard, this.saveFailedRules.bind(this)));
+    }
+
+    toDashboardCardResult(reportCard, queryResult) {
+        // A failed nested rule already comes back as one error tile per card; counting it as a list hid the error.
+        if (reportCard.nested && Array.isArray(queryResult) && queryResult.length > 0 && queryResult.every(r => r && r.hasErrorMsg === true)) return queryResult;
         if (!queryResult.hasErrorMsg && this.isOldStyleQueryResult(queryResult)) {
             const count = this.countOfQueryResult(queryResult);
             General.logInfo("CardCount", `${reportCard.name} = ${count}`);
@@ -1179,9 +1188,9 @@ class RuleEvaluationService extends BaseService {
             return queryResult;
         } else if (reportCard.nested) {
             const selectedCardItem = queryResult.reportCards.find((x, index) => reportCard.itemKey === reportCard.getCardId(index));
-            return executeLineListFunction(selectedCardItem.lineListFunction, reportCard, this.saveFailedRules);
+            return this.withLazyScope(() => executeLineListFunction(selectedCardItem.lineListFunction, reportCard, this.saveFailedRules.bind(this)));
         } else {
-            return _.isFunction(queryResult.lineListFunction) ? executeLineListFunction(queryResult.lineListFunction, reportCard, this.saveFailedRules) : null;
+            return _.isFunction(queryResult.lineListFunction) ? this.withLazyScope(() => executeLineListFunction(queryResult.lineListFunction, reportCard, this.saveFailedRules.bind(this))) : null;
         }
     }
 
@@ -1246,12 +1255,25 @@ class RuleEvaluationService extends BaseService {
         }
     }
 
+    // On SQLite, rows built while a rule runs drop their batch caches once it returns, so what the rule hands back stays small.
+    withLazyScope(fn) {
+        const scoped = this.db && typeof this.db.beginLazyScope === "function";
+        if (scoped) this.db.beginLazyScope();
+        try {
+            return fn();
+        } finally {
+            if (scoped) this.db.endLazyScope();
+        }
+    }
+
     runEvalRule(ruleFunc, params, ruleLabel) {
+        const lazyStatsBefore = this.db && this.db.takeLazyStats ? this.db.takeLazyStats() : null;
         const start = Date.now();
-        const result = ruleFunc(params);
+        const result = this.withLazyScope(() => ruleFunc(params));
         const elapsed = Date.now() - start;
+        const lazyStats = lazyStatsBefore ? this.db.takeLazyStats() : null;
         if (elapsed > 50) {
-            General.logWarn("RulePerf", `Eval rule [${ruleLabel}] took ${elapsed}ms`);
+            General.logWarn("RulePerf", `Eval rule [${ruleLabel}] took ${elapsed}ms${lazyStats ? ` (rowsBuilt=${lazyStats.rowsBuilt}, inQueries=${lazyStats.inQueries}, embeddedParsed=${lazyStats.embeddedParsed})` : ""}`);
         }
         return result;
     }
