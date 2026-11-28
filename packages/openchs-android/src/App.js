@@ -1,5 +1,6 @@
 import {Alert, BackHandler, NativeModules, Text, View, FlatList} from "react-native";
 import BrandLogos from "./views/common/BrandLogos";
+import AppUpdateGate from "./views/gis/AppUpdateGate";
 import PropTypes from 'prop-types';
 import React, {Component} from 'react';
 import PathRegistry from './framework/routing/PathRegistry';
@@ -120,7 +121,7 @@ class App extends Component {
             return <UnhandledErrorView avniError={this.state.avniError}/>;
         }
         if (!_.isNil(GlobalContext.getInstance().routes) && this.state.isInitialisationDone) {
-            return GlobalContext.getInstance().routes
+            return <AppUpdateGate>{GlobalContext.getInstance().routes}</AppUpdateGate>;
         }
         const message = `Upgrading Database. May take upto 15 minutes on slow devices with a lot of Avni data.`;
         return (

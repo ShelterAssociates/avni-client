@@ -4,6 +4,7 @@ import GisConfig from '../gis/GisConfig';
 import {isStructureCollection, slumFileName} from '../gis/gisFile';
 import GisMappingQueue from '../gis/GisMappingQueue';
 import {saveMapRegistrationSubjectTypes} from '../gis/mapRegistrationForms';
+import {saveAppStatus} from '../gis/appStatus';
 
 const GIS_DIR = `${RNFS.DocumentDirectoryPath}/gis`;
 
@@ -40,9 +41,25 @@ class GisSyncService {
             onMessage(failed === 0
                 ? `Maps updated for ${slums.length} slum(s)`
                 : `Maps updated for ${slums.length - failed} of ${slums.length} slum(s); ${failed} could not be downloaded`);
+            await GisSyncService.checkAppStatus();
 
         } catch (e) {
             General.logError('GisSyncService', e);
+        }
+    }
+
+    // Runs after every upload of the sync, so a phone told to close has nothing left unsent.
+    static async checkAppStatus() {
+        try {
+            const response = await GisConfig.fetch('/component/avni_app_status/');
+            if (!response.ok) {
+                General.logWarn('GisSyncService', `App status check failed: HTTP ${response.status}`);
+                return null;
+            }
+            return await saveAppStatus(JSON.parse(await response.text()));
+        } catch (e) {
+            General.logWarn('GisSyncService', `App status check failed: ${e.message}`);
+            return null;
         }
     }
 

@@ -144,3 +144,56 @@ describe('GisSyncService.downloadStructuresForSlum', () => {
         assert.isFalse(nodeFs.existsSync(backupPath));
     });
 });
+
+describe('GisSyncService.checkAppStatus', () => {
+    const {APP_STATUS_FILE, loadAppStatus, onAppStatus} = require('../../src/gis/appStatus');
+
+    beforeEach(() => {
+        nodeFs.rmSync(RNFS.__root, {recursive: true, force: true});
+        nodeFs.mkdirSync(GIS_DIR, {recursive: true});
+        GisConfig.override({GIS_SERVER_URL: 'http://gis.example.org', GIS_API_KEY: 'key'});
+    });
+
+    afterEach(() => {
+        GisConfig.override(null);
+        delete global.fetch;
+    });
+
+    it('keeps what the server said, so a restart still knows it', async () => {
+        respondWith({min_version: '1.3.0', latest_version: '1.4.0', message: 'Install 1.3', extra: 'dropped'});
+        await GisSyncService.checkAppStatus();
+        assert.deepEqual(await loadAppStatus(), {min_version: '1.3.0', latest_version: '1.4.0', message: 'Install 1.3'});
+    });
+
+    it('tells the open screen straight away', async () => {
+        const heard = [];
+        const stop = onAppStatus(status => heard.push(status.min_version));
+        respondWith({min_version: '1.3.0'});
+        await GisSyncService.checkAppStatus();
+        stop();
+        assert.deepEqual(heard, ['1.3.0']);
+    });
+
+    it('keeps the last answer when the server cannot be reached', async () => {
+        respondWith({min_version: '1.3.0'});
+        await GisSyncService.checkAppStatus();
+        respondWith('Bad Gateway', {ok: false, status: 502});
+        assert.isNull(await GisSyncService.checkAppStatus());
+        global.fetch = jest.fn(() => Promise.reject(new Error('Network request failed')));
+        assert.isNull(await GisSyncService.checkAppStatus());
+        assert.equal((await loadAppStatus()).min_version, '1.3.0');
+    });
+
+    it('has nothing stored before the first check', async () => {
+        assert.isFalse(nodeFs.existsSync(APP_STATUS_FILE));
+        assert.isNull(await loadAppStatus());
+    });
+
+    it('asks with the GIS key', async () => {
+        respondWith({min_version: null});
+        await GisSyncService.checkAppStatus();
+        const [url, options] = global.fetch.mock.calls[0];
+        assert.equal(url, 'http://gis.example.org/component/avni_app_status/');
+        assert.equal(options.headers['X-Avni-Gis-Key'], 'key');
+    });
+});
