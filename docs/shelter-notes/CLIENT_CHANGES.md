@@ -190,13 +190,13 @@ blocks `__DEV__` builds. Detail: `commits/33-...`.
 | `src/gis/householdSummary.js` | Details card data | `householdSummaryTest.js` |
 | `src/gis/gisFile.js` | `isStructureCollection` payload check, `slumFileName` | `gisFileTest.js` |
 | `src/gis/mapEntry.js` | Is the map available; synced slums | `mapEntryTest.js` |
-| `src/gis/householdSweep.js` | One sweep over a slum: each household, enrolment and visit is read once and serves every filter | `householdSweepTest.js` |
-| `src/gis/formRecords.js` | Folds swept rows into one record per house: forms filled, dates, filled-by, members | `formRecordsTest.js` |
-| `src/gis/customFilters.js` | The server-defined filters: filled, required, stage, pre/post, filled by, filled-but-not-occupied | `customFiltersTest.js` |
-| `src/gis/customFilterLabels.js` | Shared labels and the anchor-date rule | — |
-| `src/gis/dateWindow.js` | Financial-year and custom date windows | `dateWindowTest.js` |
-| `src/gis/filterData.js` | Per-slum swept records kept on disk so a later open needs no sweep | `filterDataTest.js` |
-| `src/gis/slumSummary.js` | Keeps only house numbers and metadata of a parsed slum file, not the geometry | `slumSummaryTest.js` |
+| `src/gis/householdSweep.js` | **The one Realm pass**: `sweepPlan` works out what to look for, `sweep` reads it. Every filter family is served from its output | `householdSweepTest.js` |
+| `src/gis/formRecords.js` | The pure fold over the swept rows: `buildRecords`, `dateConceptsByForm`, `formId` | `formRecordsTest.js` |
+| `src/gis/customFilters.js` | The custom filters: `parseDefinitions`, `permittedForms`, `relevantForms` (only forms a house on this map can carry), `distinctLabels`, `buildCustomCatalog` (drops optional forms never filled), `applyCustomFilter` and one evaluator per kind | `customFiltersTest.js` |
+| `src/gis/customFilterLabels.js` | `FILLED`/`NOT_FILLED` and `anchorTime`, shared without a circular import | (covered by the above) |
+| `src/gis/dateWindow.js` | Date windows: `resolveWindow`, `defaultWindowId`, `inWindow`, `windowChoices` | `dateWindowTest.js` |
+| `src/gis/filterData.js` | The swept records kept per slum on disk, so a later open rebuilds the list in memory | `filterDataTest.js` |
+| `src/gis/slumSummary.js` | What the app keeps of the 2.4 MB slum file: `summariseSlum`, `houseNumbers` | `slumSummaryTest.js` |
 | `src/gis/subjectPicker.js` | Subject questions from the map: target, eligibility, index, tap outcome, colouring, tray, off-map list, toggle diff, initial slum | `subjectPickerTest.js` |
 | `src/gis/appVersion.js` | Version comparison and the blocked / reminder / ok verdict | `appVersionTest.js` |
 | `src/gis/appStatus.js` | The server's last app status on disk, plus listeners for the open screen | `GisSyncServiceTest.js` |
@@ -224,6 +224,16 @@ Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (291 
  "filters": [{"name":"Has own toilet","concepts":["Current place of defecation","Final current place of defecation"],
               "answers":["Own toilet","Shared toilet"],"polycolor":"#00AA00","linecolor":"#004400"}],
  "map_filters": [{"concept_uuid":"…","concept_name":"Functioning of the structure"}],
+ "custom_filters": {"preset":{"name":"Ichalkaranji","version":3},
+                    "forms":[{"id":"enc:Household:Water","label":"Water","required":true,"rollup":"household",
+                              "anchor_concept_uuid":null,"default_window":"overall",
+                              "colors":{"filled":"#1F8A4C","absent":"#C0392B"}}],
+                    "stages":[{"id":"stage:7","form_id":"penc:Household:Sanitation program:Daily Reporting",
+                               "label":"Phase 1 material given","concept_uuid":"…","kind":"progress","order":1,"color":"#F0A30A"}],
+                    "pairs":[{"id":"pair:9","label":"OHOT impact","pre_form_id":"…","post_form_id":"…"}],
+                    "date_presets":[{"id":"fy-2026","label":"FY 2026-27","from":"2026-04-01","to":"2027-03-31"}],
+                    "completeness":{"label":"Required forms","default_window":"overall"},
+                    "filled_by":{"enabled":true}},
  "total": 812,
  "features": [{"type":"Feature","geometry":{…},"properties":{"s":"35"}}]}
 ```
@@ -239,6 +249,14 @@ Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (291 
 
 ### 5.2 Model / migration
 `avni.AvniMapFilter` (migration `avni/migrations/0002_avnimapfilter.py`): `question` FK → `AvniFormQuestion` (the cached Avni form questions; limited to coded, active), derived `concept_uuid` (unique) / `concept_name`, `order`, `is_active`. `on_delete=PROTECT`.
+
+**Custom filter presets** (`avni/map_filters.py`, migration `avni/migrations/0004_map_filter_presets.py`): `AvniFilterPreset`
+(`name`, `version`, `is_active`), `AvniFilterPresetItem` (one form of the preset — FK to `AvniFormMapping`, `show_as_filter`,
+`is_required`, `anchor_question` (Date questions only), `rollup`, `pairs_with`, `default_window`, two colours, `order`),
+`AvniStageFilter` (a stage read from one date question: `label`, `question`, `kind`, `color`, `order`) and
+`AvniFilterPresetScope` (`city`/`slum`, both nullable). `resolve_preset(slum)` takes the slum row, else the city row, else the
+global one; the newest active `version` wins between equals. `payload(slum)` returns the `custom_filters` block, or `None`,
+in which case the key is omitted and the payload is byte-for-byte what it was before.
 
 ### 5.3 Admin
 - **AVNI form questions** list: filter by data type *Coded*, tick questions, action **"Show selected concepts as map filters"** (needs `avni.add_avnimapfilter`). Non-coded rows are skipped with a message.
@@ -258,6 +276,8 @@ Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (291 
 - Bulk seeding from the form catalog: `python manage.py seed_filter_preset --name "<preset>" --subject-type Household --required Water`.
 
 ### 5.4 Tests
+`avni/tests/test_map_filters.py` — `PresetResolutionTests` (slum beats city beats global, newest version, switched-off ignored),
+`PayloadTests` (form ids, anchor concepts, stage order, pairs, financial years, completeness only when something is required).
 `component/tests.py` — `GetStructuresTests`, `MapSubjectToStructureTests` (HouseBaseLayer fallback, boundary, filters, map_filters, mapping by padded number…). Run on the server's Python: `manage.py test component.tests avni`.
 
 ---
