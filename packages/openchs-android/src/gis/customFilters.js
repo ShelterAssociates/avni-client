@@ -49,17 +49,30 @@ export function isOccupied(record, occupancy) {
 // Avni's own access model decides which forms a worker may see: a group with no programme
 // privileges gets household and encounter filters only. Dropping them here also keeps the Realm
 // pass off forms nobody can open, which is most of the cost on a large slum.
+// No access found means nothing is permitted: offering every form would show a worker forms they cannot open.
 export function permittedForms(definitions, access) {
-    if (!definitions || _.isEmpty(access)) return definitions;
+    if (!definitions) return definitions;
     const permitted = form => {
-        const scope = access[form.subject_type];
+        const scope = _.get(access, [form.subject_type]);
         if (!scope) return false;
         if (form.program && !_.includes(scope.programs, form.program)) return false;
         if (!form.encounter_type) return true;
         const types = form.program ? scope.programEncounterTypes : scope.encounterTypes;
         return _.includes(types, form.encounter_type);
     };
-    const forms = _.filter(definitions.forms, permitted);
+    return withForms(definitions, _.filter(definitions.forms, permitted));
+}
+
+// A form of another subject type can never be filled for a house on this map, so it would only
+// ever read "Not filled". Member forms stay when their subject type belongs to the map's households.
+export function relevantForms(definitions, {subjectTypeName, memberSubjectTypeNames = []} = {}) {
+    if (!definitions || !subjectTypeName) return definitions;
+    const relevant = form => form.subject_type === subjectTypeName
+        || (form.rollup === "member" && _.includes(memberSubjectTypeNames, form.subject_type));
+    return withForms(definitions, _.filter(definitions.forms, relevant));
+}
+
+function withForms(definitions, forms) {
     const ids = new Set(_.map(forms, "id"));
     return {
         ...definitions,
@@ -68,6 +81,25 @@ export function permittedForms(definitions, access) {
         pairs: _.filter(definitions.pairs, pair => ids.has(pair.pre_form_id) && ids.has(pair.post_form_id)),
         completeness: _.some(forms, "required") ? definitions.completeness : null,
     };
+}
+
+const KIND_WORDS = {reg: "registration", enrol: "enrolment", enc: "visit", penc: "programme visit"};
+
+// Two forms the server names alike ("Monitoring Form" on two subject types, a registration and an
+// enrolment both falling back to "Household") would read as one filter listed twice.
+export function distinctLabels(forms) {
+    const groups = _.groupBy(forms, "label");
+    return _.map(forms, form => {
+        const same = groups[form.label];
+        if (_.size(same) < 2) return form;
+        const subjectTypesDiffer = _.uniqBy(same, "subject_type").length === same.length;
+        const qualifier = subjectTypesDiffer ? form.subject_type : (KIND_WORDS[form.kind] || form.kind);
+        return qualifier ? {...form, label: `${form.label} (${qualifier})`} : form;
+    });
+}
+
+function everFilled(records, definition) {
+    return _.some(records, record => _.some(entriesFor(record, definition), "filled"));
 }
 
 function entriesFor(record, definition) {
@@ -229,6 +261,7 @@ function countKeys(answerByKey) {
 // dropdown already renders. A filter nothing matches is left out, as the concept filters are.
 export function buildCustomCatalog({records, definitions}) {
     if (!definitions) return [];
+    definitions = {...definitions, forms: distinctLabels(definitions.forms)};
     const filters = [];
     const push = (filter, answerByKey) => {
         const count = countKeys(answerByKey);
@@ -236,6 +269,8 @@ export function buildCustomCatalog({records, definitions}) {
     };
     _.forEach(definitions.forms, definition => {
         if (definition.show_as_filter === false) return;
+        // A required form nobody filled yet is the work still to do; an optional one is only noise.
+        if (!definition.required && !everFilled(records, definition)) return;
         const window = defaultWindowOf(definition, definitions);
         push({key: `${KIND.completion}:${definition.id}`, label: definition.label, kind: KIND.completion,
               definition, defaultWindow: defaultWindowId(definition.default_window, definitions.datePresets),

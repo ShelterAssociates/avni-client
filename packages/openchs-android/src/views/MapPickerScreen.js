@@ -32,7 +32,7 @@ import * as filterData from '../gis/filterData';
 import FullScreenLoader from './common/FullScreenLoader';
 import { EXTRA_BLANK, EXTRA_ON_MAP, EXTRA_TAKEN, extraHouseholds, validateExtraHouse } from '../gis/extraHouseholds';
 import { householdSummary, recentHouseholds } from '../gis/householdSummary';
-import { parseDefinitions, permittedForms } from '../gis/customFilters';
+import { parseDefinitions, permittedForms, relevantForms } from '../gis/customFilters';
 import { buildRecords, dateConceptsByForm } from '../gis/formRecords';
 import { sweep, sweepPlan } from '../gis/householdSweep';
 import GroupSubjectService from '../service/GroupSubjectService';
@@ -265,6 +265,15 @@ class MapPickerScreen extends AbstractComponent {
     // What this worker's Avni groups may view, per subject type the preset mentions. General and
     // programme encounter types are asked for separately: getAllowedViewEncounterTypes drops the
     // general ones as soon as the user has any programme.
+    mapSubjectTypes() {
+        const {subjectTypeName} = this.state;
+        const subjectType = subjectTypeName
+            ? this.context.getService(EntityService).findByKey('name', subjectTypeName, SubjectType.schema.name)
+            : null;
+        const roles = subjectType ? this.context.getService(GroupSubjectService).getGroupRoles(subjectType) : [];
+        return {subjectTypeName, memberSubjectTypeNames: _.uniq(_.compact(_.map(roles, 'memberSubjectType.name')))};
+    }
+
     accessFor(subjectTypeNames) {
         const entityService = this.context.getService(EntityService);
         const programService = this.context.getService(ProgramService);
@@ -361,7 +370,7 @@ class MapPickerScreen extends AbstractComponent {
         const { avniUuid, subjectTypeName } = this.state;
         subjects = subjects || this.subjectsInCurrentSlum();
         statusMap = statusMap || this.state.statusMap;
-        const published = parseDefinitions(this.state.geojson);
+        const published = relevantForms(parseDefinitions(this.state.geojson), this.mapSubjectTypes());
         const access = published ? this.accessFor(_.map(published.forms, 'subject_type')) : {};
         const customDefinitions = permittedForms(published, access);
         if (published) {

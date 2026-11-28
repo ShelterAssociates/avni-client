@@ -3,7 +3,7 @@ import {assert} from "chai";
 import {
     KIND, PAIR_LABELS, applyCompletenessFilter, applyCompletionFilter, applyCustomFilter, applyFilledByFilter,
     applyPairFilter, applyStageFilter, buildCustomCatalog, isCustomFilter, missingLabel, parseDefinitions,
-    permittedForms, applyAnomalyFilter, isOccupied, UNEXPECTED_LABEL,
+    permittedForms, applyAnomalyFilter, isOccupied, UNEXPECTED_LABEL, relevantForms, distinctLabels,
 } from "../../src/gis/customFilters";
 import {FILLED, NOT_FILLED} from "../../src/gis/customFilterLabels";
 import {resolveWindow} from "../../src/gis/dateWindow";
@@ -298,6 +298,32 @@ describe("buildCustomCatalog", () => {
         assert.notInclude(keys, `${KIND.filledBy}:${SANITATION}`);
     });
 
+    it("keeps a required form nobody filled yet, since that is the work still to do", () => {
+        const keys = _.map(buildCustomCatalog({records, definitions}), "key");
+        assert.include(keys, `${KIND.completion}:${SANITATION}`);
+    });
+
+    it("drops an optional form nobody in the slum ever filled", () => {
+        const keys = _.map(buildCustomCatalog({records, definitions}), "key");
+        assert.notInclude(keys, `${KIND.completion}:${OHOT_POST}`);
+        assert.include(keys, `${KIND.completion}:${OHOT_PRE}`);
+    });
+
+    it("judges an optional form by every year, not only the default window", () => {
+        const lastYear = [record("1", {[DAILY]: entry({dates: {[AGREEMENT]: "2025-06-01"}})})];
+        const keys = _.map(buildCustomCatalog({records: lastYear, definitions}), "key");
+        assert.include(keys, `${KIND.completion}:${DAILY}`);
+    });
+
+    it("never lists two filters under one name", () => {
+        const twins = parseDefinitions({custom_filters: {date_presets: PRESETS, forms: [
+            {id: "enc:Household:Monitoring Form", label: "Monitoring Form", kind: "enc", subject_type: "Household", required: true},
+            {id: "enc:DSES:Monitoring Form", label: "Monitoring Form", kind: "enc", subject_type: "DSES", required: true},
+        ]}});
+        const labels = _.map(buildCustomCatalog({records, definitions: twins}), "label");
+        assert.deepEqual(labels, ["Monitoring Form (Household)", "Monitoring Form (DSES)"]);
+    });
+
     it("respects a form the admin switched off as a filter", () => {
         const hidden = parseDefinitions({custom_filters: {
             forms: [{id: WATER, label: "Water", show_as_filter: false}], date_presets: PRESETS,
@@ -385,8 +411,7 @@ describe("permittedForms", () => {
         assert.isNotNull(permittedForms(definitions, fullAccess).completeness);
     });
 
-    it("leaves the definitions alone when access is unknown", () => {
-        assert.strictEqual(permittedForms(definitions, {}), definitions);
+    it("has nothing to filter without definitions", () => {
         assert.isNull(permittedForms(null, fullAccess));
     });
 });
@@ -461,5 +486,61 @@ describe("applyAnomalyFilter", () => {
         const records = [record("1", {[WATER]: entry()}, [], "Shop")];
         const keys = _.map(buildCustomCatalog({records, definitions}), "key");
         assert.include(keys, KIND.anomaly);
+    });
+});
+
+describe("relevantForms", () => {
+    it("keeps the map's own forms and its members' roll-up forms", () => {
+        const ids = _.map(relevantForms(definitions, {subjectTypeName: "Household", memberSubjectTypeNames: ["Family Member"]}).forms, "id");
+        assert.sameMembers(ids, [WATER, SANITATION, DAILY, MHM, OHOT_PRE, OHOT_POST]);
+    });
+
+    it("drops forms of a subject type the map's houses can never carry", () => {
+        const ids = _.map(relevantForms(definitions, {subjectTypeName: "Household"}).forms, "id");
+        assert.notInclude(ids, MHM);
+        assert.include(ids, WATER);
+    });
+
+    it("drops the stages, pairs and completeness of forms it dropped", () => {
+        const other = relevantForms(definitions, {subjectTypeName: "Detailed Socio Economic Survey"});
+        assert.deepEqual(other.forms, []);
+        assert.deepEqual(other.stages, []);
+        assert.deepEqual(other.pairs, []);
+        assert.isNull(other.completeness);
+    });
+
+    it("leaves the definitions alone when the map's subject type is unknown", () => {
+        assert.strictEqual(relevantForms(definitions, {}), definitions);
+        assert.isNull(relevantForms(null, {subjectTypeName: "Household"}));
+    });
+});
+
+describe("permittedForms without any access", () => {
+    it("offers nothing rather than everything", () => {
+        assert.deepEqual(permittedForms(definitions, {}).forms, []);
+        assert.deepEqual(permittedForms(definitions, null).forms, []);
+    });
+});
+
+describe("distinctLabels", () => {
+    it("names the subject type when two subject types share a form name", () => {
+        const labels = _.map(distinctLabels([
+            {label: "Monitoring Form", kind: "enc", subject_type: "Household"},
+            {label: "Monitoring Form", kind: "enc", subject_type: "Detailed Socio Economic Survey"},
+        ]), "label");
+        assert.deepEqual(labels, ["Monitoring Form (Household)", "Monitoring Form (Detailed Socio Economic Survey)"]);
+    });
+
+    it("names the kind of form when one subject type has two forms of that name", () => {
+        const labels = _.map(distinctLabels([
+            {label: "Household", kind: "reg", subject_type: "Household"},
+            {label: "Household", kind: "enrol", subject_type: "Household"},
+        ]), "label");
+        assert.deepEqual(labels, ["Household (registration)", "Household (enrolment)"]);
+    });
+
+    it("leaves a unique name untouched", () => {
+        const forms = [{label: "Water", kind: "enc", subject_type: "Household"}];
+        assert.strictEqual(distinctLabels(forms)[0], forms[0]);
     });
 });
