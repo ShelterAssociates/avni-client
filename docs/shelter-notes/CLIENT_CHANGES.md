@@ -1,6 +1,6 @@
 # Shelter Associates × Avni — client customisation reference
 
-_Last updated: 19 September 2026. Covers the Shelter fork of `avni-client` (`~/avni/avni-client`, branch `shelter-master`, 26 commits, merged with upstream `3056a2145` on 2026-10-13) and the matching changes in the Shelter GIS server (`~/Shelter/app`, Django)._
+_Last updated: 28 November 2026. Covers the Shelter fork of `avni-client` (`~/avni/avni-client`, branch `shelter-master`, merged with upstream `3ac4abc18` (18.3) on 2026-11-28) and the matching changes in the Shelter GIS server (`~/Shelter/app`, Django)._
 
 This document is the "what and why" of everything Shelter has added to the Avni mobile client. The companion document `SHELTER_AVNI_UPSTREAM_MERGE_GUIDE.md` is the "how to keep it alive when upstream Avni moves".
 
@@ -59,6 +59,78 @@ Shelter Associates surveys slum households with the Avni app. Shelter also digit
 - **Counts**: each filter shows how many households in the slum answered it; filters with zero answers are not offered.
 - **Per-slum caching**: the filter list and the underlying answer table are built once per slum per session and reused until household count, pending-upload queue size or last-sync time changes.
 
+### 3.3a Custom filters (`src/gis/customFilters.js`, `formRecords.js`, `dateWindow.js`)
+Alongside the answer filters, the GIS server can define filters about **work done** rather than answers given. The server
+authors the definitions (Admin → *Map filter presets*; see §5.5) and sends them as `custom_filters` in the slum payload; the
+app answers them from its own Realm data, so the figures are as current as the last sync and no household data comes from
+the GIS server.
+
+| Filter | Legend |
+|---|---|
+| One per form of the preset | *Filled* / *Not filled*, in the colours the admin chose |
+| Required forms | *All filled* / *1 missing* / *N missing* — "required" is the admin-picked subset, per city or slum |
+| `<form> stage` | One row per stage, from the form's date questions (the toilet construction phases); a cancelled stage wins over any progress |
+| Pre/post impact | *Pre only* / *Both filled* / *Post only* |
+| `<form> filled by` | One row per login that filled it, from the record's own `filledBy` — not from a survey question |
+
+- **Dates**: a third dropdown appears beside "Colour houses by" whenever the active filter is about dates: *Overall* plus the
+  financial years the server sent. Each filter opens on its own default — the current financial year for a project's progress,
+  *Overall* for "which survey is still missing" — and the window is compared against the form's **anchor date**, not the visit
+  date, so a back-dated entry lands in the year the work happened (`Date of agreement` for toilet work, `Date of menstrual cup
+  giving` for MHM). A form with no answer to its anchor question is "not filled" once a window is active.
+- **Member-level forms** (MHM is recorded on `Family Member`, not on the household) roll up through `subject.groupSubjects`:
+  the house is coloured if any of its members matches, and the legend row reads `4 houses · 7 members`.
+- **Where the data comes from**: `householdSweep.js` reads each household, enrolment and visit once
+  (§3.3b) and `formRecords.buildRecords` folds the rows into
+  `{key, occupancy, answers, forms: {formId: {filled, date, filledBy, dates}}, members: [...]}` per house.
+  `filled` is the Avni rule — the visit carries its own date and was not cancelled. Only the date questions
+  and the chosen concepts are read, a handful of a 132-question form. Every filter, answer filters included,
+  is then a pure function over those records.
+- **Answer precedence is preserved exactly**: a registration answer outranks an enrolment, which outranks a
+  visit, and the newest visit wins among visits — including the quirk that an *unanswered* registration
+  question shadows a later one. Seven tests pin this down, because getting it wrong changes the legend counts.
+- **Caching**: see §3.3b — the swept records are kept per slum, keyed on the preset name and version as
+  well as the household count, upload-queue size and last-sync time, so a new definition is picked up
+  without waiting for a sync timestamp to move.
+- **Limits**: only encounters and program encounters carry `filledBy` in Realm, so a registration or an
+  enrolment cannot be attributed to a user; and a *filled by* filter is offered only for the forms marked
+  required, which kept the list from doubling in length.
+
+### 3.3b Opening the map, and when filters are built
+Measured on Ganesh Nagar (7940 households, 7849 footprints, 30476 visits, a 44-form preset):
+
+| Step | Cost |
+|---|---|
+| Loader on screen after the tap | ~0.2 s |
+| Read + parse + summarise the 2.4 MB slum file | ~4.8 s (the read dominates; the parse is 70 ms) |
+| Households + survey status | ~0.35 s |
+| Map interactive (`map.pageReady`) | ~6.7 s — the floor is Leaflet drawing 7849 polygons, not our code |
+
+- **The load waits for the scene transition.** `MapPickerScreen` uses `AbstractComponent`'s
+  `onViewDidMount` + `runAfterSceneTransition`, not raw `componentDidMount`. Starting the work inline
+  starved the slide mid-flight and left the *previous* screen frozen on screen (the base class
+  documents this as avni-client#2054).
+- **The loader is a real screen**: `FullScreenLoader` with the slum name, a working back arrow and a
+  staged message (`mapReadingSlum` → `mapColouringHouses`), so a worker who opened the wrong slum can leave.
+- **Filters are never built on the way in.** Three honest states and nothing in between: ready and
+  usable; *"Tap to prepare filters"*; or the dropdown closed behind a full-screen *"Preparing filters
+  for this slum..."*. A list that can be tapped but does nothing is worse than an honest wait.
+- **What is stored is the swept records**, not labels (`filterData.js`), keyed on household count,
+  upload-queue size, last sync and preset version. Every later open — including after a restart —
+  rebuilds the whole live list from that file in memory.
+- **Coming back from a registration form** merges the one house that changed (`mapData.mergeStatus`)
+  instead of re-reading all 7940.
+
+**Why one sweep.** The filter list used to be built by three separate passes over the same
+households: the survey status, the answer filters (walking every household's enrolments and visits),
+and the form filters. On this slum that took **157 s, and 476 s on a hot phone** — 96% of it the
+answer-filter walk. `householdSweep.js` now reads each household, enrolment and visit **once** and
+takes everything any filter needs from that one read. Rows come from indexed queries per collection
+rather than per-household link walking (241 ms against 1249 ms for the same 27k encounters). Two
+further cuts followed from the measurements: only the concepts an admin ticked under *Map filters*
+are offered and read (101 → 1), and a question that only exists on the registration form no longer
+has 30k visits opened looking for it.
+
 ### 3.4 Duplicates
 Two or more households registered on the same house number (offline double registration) → status "Registered more than once", striped fill, `Duplicates` filter (label = number of registrations), and the bottom bar lists the households to open.
 
@@ -98,13 +170,20 @@ Two or more households registered on the same house number (offline double regis
 | `src/gis/householdSummary.js` | Details card data | `householdSummaryTest.js` |
 | `src/gis/gisFile.js` | `isStructureCollection` payload check, `slumFileName` | `gisFileTest.js` |
 | `src/gis/mapEntry.js` | Is the map available; synced slums | `mapEntryTest.js` |
+| `src/gis/householdSweep.js` | One sweep over a slum: each household, enrolment and visit is read once and serves every filter | `householdSweepTest.js` |
+| `src/gis/formRecords.js` | Folds swept rows into one record per house: forms filled, dates, filled-by, members | `formRecordsTest.js` |
+| `src/gis/customFilters.js` | The server-defined filters: filled, required, stage, pre/post, filled by, filled-but-not-occupied | `customFiltersTest.js` |
+| `src/gis/customFilterLabels.js` | Shared labels and the anchor-date rule | — |
+| `src/gis/dateWindow.js` | Financial-year and custom date windows | `dateWindowTest.js` |
+| `src/gis/filterData.js` | Per-slum swept records kept on disk so a later open needs no sweep | `filterDataTest.js` |
+| `src/gis/slumSummary.js` | Keeps only house numbers and metadata of a parsed slum file, not the geometry | `slumSummaryTest.js` |
 | `src/gis/mapBrowser.js` | Registrable subject types, registration choices, work lists, `openMapBrowser` (Realm-backed glue, no unit tests) | — |
 | `src/service/GisSyncService.js` | Download per slum at sync; progress messages | — |
 | `src/views/MapPickerScreen.js` | The screen + the Leaflet page template | — |
 | `src/views/gis/MapChoices.js` | "What are you filling?" popup | — |
 | `src/views/common/BrandLogos.js` | Avni × Shelter logo pair | — |
 
-Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (78 tests).
+Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (241 tests with `test/service/GisSyncServiceTest.js`).
 
 ### Upstream files touched (kept minimal — see the merge guide for each hunk)
 `Makefile`, `.gitignore`, `android/app/build.gradle`, `package.json` (+`@turf/turf`, `leaflet`), `App.js`, `ServerUrlConfiguration.js`, `action/subject/SubjectRegisterActions.js`, `framework/errorHandling/UnhandledErrorView.js`, `service/AllServices.js`, `state/SubjectRegistrationState.js`, `utility/CHSNavigator.js`, `views/LandingView.js`, `views/LoginView.js`, `views/MenuView.js`, `views/RegisterView.js`, `views/SyncComponent.js`, `views/common/AppHeader.js`, `views/index.js`, `views/subject/SubjectRegisterView.js`, `translations/*.json` (keys `slumMap`, `openingMap`, `mapWhatAreYouFilling`).
@@ -139,6 +218,18 @@ Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (78 t
 - **AVNI form questions** list: filter by data type *Coded*, tick questions, action **"Show selected concepts as map filters"** (needs `avni.add_avnimapfilter`). Non-coded rows are skipped with a message.
 - **Map filters**: add one by searching the concept, reorder (`order`), switch off (`is_active`). The order is also the order of answers on the household card — put *Functioning of the structure* first.
 - Access = standard Django permissions on `Map filter`.
+
+### 5.5 Admin — custom filter presets
+- **Map filter presets**: a preset with its forms and scopes inline. Each form row switches *offer as a filter* and *required
+  for completeness*, picks the date question a date window compares against, the member/household roll-up, its pre→post pair
+  and its two colours. Stages are inline on the form row (Preset forms screen).
+- **Preset forms** is the quick screen for switching encounters on and off in bulk: filter by preset, subject type or program
+  and edit *offer as a filter* / *required* / *order* straight in the list.
+- **Scopes**: one row per place. A **city** row applies the preset to every slum of that city in one action; add a **slum** row
+  to override one slum; a row with neither is the fallback for everywhere.
+- **Versions**: the preset action *Copy as the next version (switched off)* clones a preset, its forms, stages and pairs at
+  `version + 1` and leaves it inactive, so a new set can be prepared while the current one keeps running.
+- Bulk seeding from the form catalog: `python manage.py seed_filter_preset --name "<preset>" --subject-type Household --required Water`.
 
 ### 5.4 Tests
 `component/tests.py` — `GetStructuresTests`, `MapSubjectToStructureTests` (HouseBaseLayer fallback, boundary, filters, map_filters, mapping by padded number…). Run on the server's Python: `manage.py test component.tests avni`.

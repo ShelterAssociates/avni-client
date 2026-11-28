@@ -72,6 +72,33 @@ whole slum can be read at a glance.
 every other coded question from the forms the worker can view. Choosing some in admin therefore
 promotes them to the top without hiding the rest.
 
+### 2.3a Colouring by work done
+
+Besides answers, the "Colour houses by" list can show **what work has been done** in each house.
+These come from the forms of a *filter preset* the Shelter server sends with the slum:
+
+| Filter | What the legend shows |
+|---|---|
+| One per form | *Filled* / *Not filled* |
+| Required forms | *All filled* / *1 missing* / *N missing* |
+| `<form> stage` | One row per stage, e.g. the toilet construction phases; a cancelled stage wins over progress |
+| Pre/post impact | *Pre only* / *Both filled* / *Post only* |
+| `<form> filled by` | One row per login that filled the form |
+| Filled but not occupied | Data recorded against a structure that is not occupied |
+
+A **date dropdown** (*Overall* or a financial year) appears beside "Colour houses by" when the
+filter is about dates. A form is "expected" only where the structure is occupied, so a shop or a
+locked house is neither filled nor missing. Forms recorded on a family member (for example
+menstrual hygiene) colour the house if any member matches, and the legend reads
+`4 houses · 7 members`.
+
+The figures come from the phone's own synced data, so they are as current as the last sync. A
+worker sees only the forms the Avni account is allowed to view.
+
+The first time a large slum's filters are opened the phone reads the slum once (about a minute on
+the largest) and keeps the result, so later opens are immediate. A full-screen *"Preparing filters
+for this slum..."* shows while that happens.
+
 ### 2.4 The filter chips — every colour is a clickable checkbox
 
 Below the dropdowns sits a row of chips. **This row is the legend and the control at the same
@@ -283,6 +310,15 @@ Shelter admin → **AVNI forms** → filter by form type *Subject registration* 
 **"opens the slum map"** on the forms that should use it.
 
 Both take effect on the phone after the next sync.
+
+### 6.4 Choosing which forms become "work done" filters
+Shelter admin → **Map filter presets**. A preset lists forms; each can be switched off as a
+filter (**Show as filter**), counted as **Required**, given an **anchor date** question for the date
+window, a member or household **roll-up**, a **Pairs with** post form, and a default window. Stages
+(the construction phases) hang off a form. The **occupancy question** and its occupied answers say
+which structures a form is expected for. A preset applies to a slum, a city or everywhere, the most
+specific winning. `python manage.py seed_filter_preset` fills one with every active form of a
+subject type; trim it afterwards in the admin.
 
 ---
 

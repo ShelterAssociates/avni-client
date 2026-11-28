@@ -6,6 +6,69 @@ for *where conflicts will land*, see [`FILE_INVENTORY.md`](FILE_INVENTORY.md).
 
 ---
 
+## 2026-11-28 — upstream `3ac4abc18` (18.3)
+
+| | |
+|---|---|
+| Merge commit | `015530277` |
+| Our base before | `9292637a3` (the custom-filters commit, #30) |
+| Brought in | 219 commits (206 non-merge), 57 issues, 310 files, +45790 / −725 |
+| Upstream span | 2026-10-13 → 2026-11-25 |
+| Tags | `v18.1.0`, `v18.1.1`, `v18.2.0`, `v18.3.0` |
+| Conflicts | 4 files (3 by hand, plus the lockfile) |
+| Our footprint after | 78 files, +8814 / −108 |
+
+### What came in
+
+| Issue | What |
+|---|---|
+| `#2220` `#2222` `#2126` | Dashboards: a tile can open another dashboard and shows its count error; Subject Type filter presets (`openchs-models` 1.33.89); an Approve or reject card action. Several QA fixes |
+| `#2239` `#2243` `#2246` | SQLite as the phone database: search by visit, enrolment or coded answer and by mobile number run in SQL; App info reports the SQLite file's real size and counts |
+| `#2229` `#2242` | Camp mode (a hub phone shares records with other phones): a patient from a village this phone lacks waits instead of crashing; clearer waiting and rejoin messages |
+| `#2206` `#2252` | The visit eligibility rule runs before a new visit starts from a card page; visits scheduled on Add Member stay on the new member after save |
+| `#2218` | Media upload URLs fetched in batches of 50 |
+| edge-to-edge | Status-bar inset handling (`edgeToEdgeStatusBarInset`, `SafeAreaInsetsContext`) on top-level screens |
+| `#0` | CI: Maven Central 429s worked around with Google's mirror and a shared Gradle cache |
+
+### Dependency changes
+
+| Package | From | To | Why |
+|---|---|---|---|
+| `openchs-models` | 1.33.86 | 1.33.90 | Subject Type filter preset (`#2222`), Approve or reject card action (`#2126`) |
+
+### The conflicts
+
+| File | Clash | Resolution |
+|---|---|---|
+| `src/utility/CHSNavigator.js` | Our `navigateToMapPicker` and its helpers, and upstream's new `navigateBackToSource`, were added in the same spot | Kept both methods |
+| `src/views/LandingView.js` | Adjacent imports: our `mapBrowser` / `MapChoices`, upstream's `SafeAreaInsetsContext` / `edgeToEdgeStatusBarInset` | Kept all four |
+| `translations/en.json` | Both sides appended at the end: our 4 map strings, upstream's camp-mode strings | Kept both; JSON validated in all six languages |
+| `package-lock.json` | Both sides changed it | Took upstream's, then ran `npm install --package-lock-only` to add only `leaflet` and `@turf/turf`. No upstream version moved |
+
+Nine further files overlapped and auto-merged: `SubjectRegisterActions.js`, `SubjectRegisterView.js`,
+`SyncComponent.js`, `MenuView.js`, `LoginView.js`, `AllServices.js`, `AndroidManifest.xml`,
+`package.json`, and the other translation files.
+
+### Verification
+
+- Full suite: **316 suites, 3896 tests passed, 3 skipped, 0 failed**.
+- Before that, 54 integration suites failed for two reasons that were this machine's, not the
+  merge's: `node_modules` still held `openchs-models` 1.33.86, and `better-sqlite3`'s native binding
+  had never been built. After `npm install --legacy-peer-deps`, `npx patch-package` and
+  `npm rebuild better-sqlite3` they pass. Anyone merging on a fresh checkout needs the same three steps.
+- `npm install` also rewrote `yarn.lock` with Linux-only entries; that was reverted to the merged
+  version and should not be committed.
+
+### Still unverified
+
+Jest cannot show how the map looks or how fast it opens. **Check on a device:**
+the map screen, the home-tab map button and the Shelter header under the new edge-to-edge insets;
+sync downloading slum files (`SyncComponent` auto-merged); a registration saving its house link.
+
+Pre-merge state: `9292637a3`.
+
+---
+
 ## 2026-10-13 — upstream `3056a2145` (18.1)
 
 | | |

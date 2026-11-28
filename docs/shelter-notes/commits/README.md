@@ -1,7 +1,7 @@
 # Commit-by-commit documentation
 
 Every change the Shelter build carries on top of stock Avni, oldest first.
-One file per commit. The first 25 were written on base upstream `9f7bda055`; upstream `3056a2145` was merged in on 2026-10-13 (see ../UPSTREAM_MERGES.md).
+One file per commit. The first 25 were written on base upstream `9f7bda055`; upstream `3056a2145` was merged in on 2026-10-13 and `3ac4abc18` on 2026-11-28 (see ../UPSTREAM_MERGES.md).
 
 | # | Commit | Date | What it does |
 |---|---|---|---|
@@ -34,6 +34,7 @@ One file per commit. The first 25 were written on base upstream `9f7bda055`; ups
 | 27 | [`16899f61a`](27-16899f61a-merge-upstream-18-1.md) | 2026-10-13 | **merge** upstream/master 18.1 (`3056a2145`) — 135 commits, 1 conflict |
 | 28 | [`9283dca4f`](28-9283dca4f-latest-sync-owns-the-map.md) | 2026-10-14 | gis: the newest sync owns the map, and a slum with no structures offers the extra-household flow |
 | 29 | [`9cfb0f517`](29-9cfb0f517-legend-counts-and-collapse.md) | 2026-10-14 | gis: count every category in the map legend, and let the legend collapse |
+| 30 | [`9292637a3`](30-9292637a3-one-sweep-serves-every-filter.md) | 2026-11-28 | gis: one sweep serves every map filter, with custom form filters and a disk cache |
 
 ## Phases
 
@@ -47,3 +48,4 @@ One file per commit. The first 25 were written on base upstream `9f7bda055`; ups
 | 6 | 24 | Field feedback: the Realm crash and interface problems |
 | 7 | 25 | Configurability: server-driven map selection, navigation, houses off the map |
 | 8 | 28-29 | The slum file follows the server: deletions and renumbering reach the map, no-structure slums get a screen, the legend counts and folds |
+| 9 | 30 | Filters that scale to a large slum: one sweep for every filter, server-defined custom filters, a disk cache |

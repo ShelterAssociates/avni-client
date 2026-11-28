@@ -5,21 +5,21 @@ What this fork changes, and where future upstream merges will hurt.
 - **Fork:** `ShelterAssociates/avni-client`
 - **Our branch:** `shelter-master` — all Shelter work lives here
 - **Mirror branch:** `master` — always byte-identical to `avniproject/avni-client`, never receives our commits
-- **Last upstream merge:** 2026-10-13, merged `upstream/master` @ `3056a2145` (135 commits, Sep 18 → Oct 1)
+- **Last upstream merge:** 2026-11-28, merged `upstream/master` @ `3ac4abc18` (18.3; 219 commits, Oct 13 → Nov 25)
 
 ## Totals
 
 | Metric | Count |
 |---|---|
-| Tracked files in repo | 1352 |
-| Files we added | 36 |
-| Avni files we modified | 27 |
+| Tracked files in repo | 1520 |
+| Files we added | 50 |
+| Avni files we modified | 28 |
 | Avni files we deleted | 0 |
-| **Our total footprint** | **63 files, +6581 / −102** |
+| **Our total footprint** | **78 files, +8814 / −108** |
 
 We delete nothing of Avni's and add far more than we change — the work is overwhelmingly additive, which is why merges have stayed cheap so far.
 
-The footprint counts **code only**. These fork notes are a further 36 files (+2607) under `docs/shelter-notes/`; upstream has nothing at those paths, so they cannot conflict and are left out of the conflict-surface arithmetic. Measured at `9cfb0f517` (2026-10-14).
+The footprint counts **code only**. These fork notes are a further 38 files under `docs/shelter-notes/`; upstream has nothing at those paths, so they cannot conflict and are left out of the conflict-surface arithmetic. Measured at the 18.3 merge, `015530277` (2026-11-28).
 
 ## Regenerating this document
 
@@ -40,18 +40,25 @@ done | sort -k2 -rn
 
 ---
 
-## 1. Files we added (36)
+## 1. Files we added (50)
 
 Upstream has no file at these paths, so **these can never conflict.** Safe by construction.
 
-### GIS core — `src/gis/` (14 files, 833 lines)
+### GIS core — `src/gis/` (21 files, 1638 lines)
 
 | File | Lines |
 |---|---|
-| `src/gis/mapData.js` | 189 |
+| `src/gis/customFilters.js` | 301 |
+| `src/gis/householdSweep.js` | 216 |
+| `src/gis/mapData.js` | 191 |
 | `src/gis/GisMappingQueue.js` | 106 |
 | `src/gis/observationAnswers.js` | 93 |
-| `src/gis/colorCoding.js` | 100 |
+| `src/gis/formRecords.js` | 128 |
+| `src/gis/colorCoding.js` | 112 |
+| `src/gis/filterData.js` | 55 |
+| `src/gis/dateWindow.js` | 50 |
+| `src/gis/slumSummary.js` | 38 |
+| `src/gis/customFilterLabels.js` | 15 |
 | `src/gis/mapBrowser.js` | 80 |
 | `src/gis/GisConfig.js` | 49 |
 | `src/gis/mapRegistrationForms.js` | 44 |
@@ -63,45 +70,46 @@ Upstream has no file at these paths, so **these can never conflict.** Safe by co
 | `src/gis/mapEntry.js` | 9 |
 | `src/gis/gisFile.js` | 11 |
 
-### Views and services (5 files, 1492 lines)
+### Views and services (5 files, 1731 lines)
 
 | File | Lines | Purpose |
 |---|---|---|
-| `src/views/MapPickerScreen.js` | 1279 | the map screen itself |
+| `src/views/MapPickerScreen.js` | 1498 | the map screen itself |
 | `src/service/GisSyncService.js` | 114 | pulls GIS data on sync; the newest download replaces the slum file |
 | `src/views/gis/MapChoices.js` | 54 | "what are you filling?" chooser |
 | `src/views/gis/NoStructures.js` | 50 | stands in for the map when a sync brings no structures |
 | `src/views/common/BrandLogos.js` | 15 | Avni × Shelter logo pair |
 
-### Tests — `test/gis/` + `test/service/` (14 files, 954 lines)
+### Tests — `test/gis/` + `test/service/` (20 files, 2576 lines)
 
-`GisConfigTest` · `GisMappingQueueTest` · `colorCodingTest` · `extraHouseholdsTest` · `filterColorsTest` · `gisFileTest` · `householdSummaryTest` · `mapCenterTest` · `mapDataTest` · `mapEntryTest` · `mapRegistrationFormsTest` · `observationAnswersTest` · `structureNumberTest` · `GisSyncServiceTest` (in `test/service/`)
+`GisConfigTest` · `GisMappingQueueTest` · `colorCodingTest` · `extraHouseholdsTest` · `filterColorsTest` · `gisFileTest` · `householdSummaryTest` · `mapCenterTest` · `mapDataTest` · `mapEntryTest` · `mapRegistrationFormsTest` · `observationAnswersTest` · `structureNumberTest` · `customFiltersTest` · `dateWindowTest` · `filterDataTest` · `formRecordsTest` · `householdSweepTest` · `slumSummaryTest` · `GisSyncServiceTest` (in `test/service/`)
 
-**112 tests, all passing** as of `9cfb0f517` (2026-10-14). `GisSyncServiceTest` is the only one
+**241 tests, all passing** as of `015530277` (2026-11-28). `GisSyncServiceTest` is the only one
 that is not a pure-function test: it mocks `react-native-fs` onto a real temp directory, because
 what it checks is which file survives a failed or interrupted download.
 
-### Assets and config (3 files)
+### Assets and config (4 files)
 
 | File | Notes |
 |---|---|
 | `android/app/src/generic/assets/shelter-logo.png` | binary, 43 KB |
 | `android/app/src/generic/assets/shelter-logo-dark.png` | binary, 10 KB |
 | `android/app/src/main/res/xml/network_security_config.xml` | 9 lines, allows cleartext to the GIS server |
+| `android/app/src/debug/res/xml/network_security_config.xml` | 12 lines, debug builds only: cleartext to `localhost`, `127.0.0.1` and the emulator's `10.0.2.2` so Metro loads |
 
 ---
 
-## 2. Avni files we modified (27) — the conflict surface
+## 2. Avni files we modified (28) — the conflict surface
 
-**Only these 27 files can ever conflict.** Ranked by risk = how often upstream churns the file × how deeply we cut into it.
+**Only these 28 files can ever conflict.** Ranked by risk = how often upstream churns the file × how deeply we cut into it.
 
 ### 🔴 High risk — expect a conflict on most merges
 
 | File | Our change | Upstream commits/yr | Why it hurts |
 |---|---|---|---|
-| `packages/openchs-android/package-lock.json` | +2995 / −1 | 75 | Huge generated file. Conflicts constantly, but never resolve by hand — regenerate it |
+| `packages/openchs-android/package-lock.json` | +2996 / −2 | 75 | Huge generated file. Conflicts constantly, but never resolve by hand — regenerate it |
 | `packages/openchs-android/package.json` | +2 / −0 | 86 | Avni's most-churned file (version bumps). Our 2 lines are the Leaflet dep |
-| `translations/en.json` | +3 / −0 | 51 | We add 3 GIS keys; Avni adds its own constantly |
+| `translations/en.json` | +7 / −0 | 51 | We add 7 GIS keys (**conflicted in the Nov 2026 merge**: both sides appended at the end of the file); Avni adds its own constantly |
 | `src/views/RegisterView.js` | **+39 / −78** | 4 | **Low churn but highest semantic risk** — the only place we removed substantial Avni logic. If upstream ever reworks this region, the merge will need real thought, not a mechanical fix |
 
 ### 🟡 Medium risk — conflicts likely, resolve mechanically
@@ -117,8 +125,10 @@ what it checks is which file survives a failed or interrupted download.
 | `src/service/AllServices.js` | +1 / −0 | 21 | one registration line for `GisSyncService` |
 | `Makefile` | +12 / −2 | 20 | our `GIS_SERVER_URL` / `GIS_API_KEY` block |
 | `android/app/build.gradle` | +8 / −0 | 16 | asset/packaging config |
-| `src/views/LandingView.js` | +17 / −0 | 14 | floating map button + `MapChoices` |
+| `src/views/LandingView.js` | +17 / −0 | 14 | floating map button + `MapChoices`. **Conflicted in the Nov 2026 merge** (adjacent imports) — keep both sides |
 | `src/views/MenuView.js` | +7 / −1 | 13 | menu entry for the map |
+| `src/utility/CHSNavigator.js` | +40 / −1 | 9 | **conflicted in the Nov 2026 merge** (our map-picker methods and upstream's `navigateBackToSource` added in the same spot) — keep both |
+| `src/views/common/FullScreenLoader.js` | +3 / −2 | 2 | optional `message` line under the spinner |
 
 ### 🟢 Low risk — rarely or never conflicts
 
