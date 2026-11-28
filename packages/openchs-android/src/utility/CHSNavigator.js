@@ -731,6 +731,15 @@ class CHSNavigator {
             .to(MapPickerScreen, true);
     }
 
+    // Answers a Subject question from the map; selection is gis/subjectPicker's input plus onDone(uuids).
+    static navigateToMapSelect(source, {slums, initialSlumUuid, subjectTypeName, selection}) {
+        const MapPickerScreen = require('../views/MapPickerScreen').default;
+        const initial = _.find(slums, {uuid: initialSlumUuid}) || _.head(slums);
+        TypedTransition.from(source)
+            .with({slums, avniUuid: initial.uuid, slumName: initial.name, subjectTypeName, mode: 'select', selection, openedAt: Date.now()})
+            .to(MapPickerScreen, true);
+    }
+
     static invokeMapPickerCallback(structureId, existingUuid, slumUuid, extra = false) {
         _pendingStructureId = structureId;
         if (_mapPickerCallback) {

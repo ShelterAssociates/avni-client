@@ -8,7 +8,7 @@ import AvniIcon from './common/AvniIcon';
 import Colors from './primitives/Colors';
 import RNFS from 'react-native-fs';
 import _ from 'lodash';
-import { Form, SubjectType } from 'avni-models';
+import { Form, GroupSubject, SubjectType } from 'avni-models';
 import AbstractComponent from '../framework/view/AbstractComponent';
 import Path from '../framework/routing/Path';
 import TypedTransition from '../framework/routing/TypedTransition';
@@ -33,6 +33,8 @@ import FullScreenLoader from './common/FullScreenLoader';
 import { EXTRA_BLANK, EXTRA_ON_MAP, EXTRA_TAKEN, extraHouseholds, validateExtraHouse } from '../gis/extraHouseholds';
 import { householdSummary, recentHouseholds } from '../gis/householdSummary';
 import { parseDefinitions, permittedForms, relevantForms } from '../gis/customFilters';
+import { SELECTED, SELECTABLE, SELECTION_COLORS, allowedFilter, buildSelectionIndex, candidatesOffMap, selectionColouring,
+    selectionCounts, tapOutcome, toggleSelection, trayItems } from '../gis/subjectPicker';
 import { buildRecords, dateConceptsByForm } from '../gis/formRecords';
 import { sweep, sweepPlan } from '../gis/householdSweep';
 import GroupSubjectService from '../service/GroupSubjectService';
@@ -109,6 +111,11 @@ class MapPickerScreen extends AbstractComponent {
             slumName: current.name,
             subjectTypeName: params.subjectTypeName,
             browse: params.mode === 'browse',
+            select: params.mode === 'select',  // answering a Subject question: see gis/subjectPicker.js
+            picked: _.get(params, 'selection.selected', []),
+            selectionIndex: null,
+            chooser: null,           // {number, candidates} while the worker picks among a house's people
+            offMapOpen: false,
             slumPickerOpen: false,
             filterOpen: false,
             showLabels: false,
@@ -149,6 +156,7 @@ class MapPickerScreen extends AbstractComponent {
             searchText: '',
         };
         this.webViewRef = React.createRef();
+        this.selection = params.selection || null;
     }
 
     viewName() {
@@ -165,7 +173,7 @@ class MapPickerScreen extends AbstractComponent {
     }
 
     componentWillUnmount() {
-        require('../utility/CHSNavigator').default.clearMapPickerCallback();
+        if (!this.state.select) require('../utility/CHSNavigator').default.clearMapPickerCallback();
         super.componentWillUnmount();
     }
 
@@ -220,6 +228,7 @@ class MapPickerScreen extends AbstractComponent {
     // A household registered just now changes the filter counts, so the built list is stale. It is
     // dropped rather than rebuilt: the next dropdown open pays for it, and only if there is one.
     async refreshFilters() {
+        if (this.state.select) return this.buildSelection();
         const active = this.state.activeFilter;
         this.setState({ filters: [], filtersBuilt: false, records: [] }, () => {
             if (!active || active === STATUS_FILTER) return;
@@ -343,6 +352,10 @@ class MapPickerScreen extends AbstractComponent {
         try {
             const subjects = Perf.time('map.subjects', () => this.subjectsInCurrentSlum());
             const statusMap = Perf.time('map.statusMap', () => buildStatusMap(subjects), {subjects: subjects.length});
+            if (this.state.select) {
+                this.setState({ statusMap, loading: false, loadingStage: null }, () => this.buildSelection(subjects));
+                return;
+            }
             this.setState({ statusMap, loading: false, loadingStage: null },
                 () => setTimeout(() => this.loadFilters(subjects, statusMap, {onlyIfStored: true}), 0));
         } catch (e) {
@@ -482,6 +495,9 @@ class MapPickerScreen extends AbstractComponent {
             loadingStage: 'mapReadingSlum',
             filtersBuilt: false,
             filtersBuilding: false,
+            selectionIndex: null,
+            chooser: null,
+            offMapOpen: false,
         }, () => this.loadLocalGeoJson());
     }
 
@@ -579,7 +595,7 @@ class MapPickerScreen extends AbstractComponent {
             noStructures: true, noStructuresMessage: message, loading: false, notice: null,
             geojson: null, center: null, filters: [], activeFilter: null,
             statusMap: buildStatusMap(subjects), recent: recentHouseholds(subjects),
-        });
+        }, () => { if (this.state.select) this.buildSelection(subjects); });
     }
 
     goBack() {
@@ -633,6 +649,174 @@ class MapPickerScreen extends AbstractComponent {
         return individual ? householdSummary(individual, concepts, this.context.getService(ConceptService)) : null;
     }
 
+    membersInCurrentSlum() {
+        const { avniUuid, subjectTypeName } = this.state;
+        const rows = this.context.getService(GroupSubjectService).getAll(GroupSubject.schema.name).filtered(
+            'voided = false AND membershipEndDate = null AND memberSubject.voided = false AND groupSubject.voided = false'
+            + ' AND groupSubject.lowestAddressLevel.uuid = $0 AND groupSubject.subjectType.name = $1', avniUuid, subjectTypeName);
+        return _.map(Array.from(rows), row => ({
+            uuid: row.memberSubject.uuid, name: row.memberSubject.nameString, householdUuid: row.groupSubject.uuid,
+        }));
+    }
+
+    buildSelection(subjects = null) {
+        const { kind, answersToShow, answersToExclude } = this.selection;
+        const households = _.map(Array.from(subjects || this.subjectsInCurrentSlum()),
+            subject => ({ uuid: subject.uuid, number: subject.firstName, name: _.trim(subject.lastName) }));
+        const members = kind === 'member' ? this.membersInCurrentSlum() : [];
+        const selectionIndex = buildSelectionIndex({ kind, households, members, isAllowed: allowedFilter(answersToShow, answersToExclude) });
+        this.setState({ selectionIndex }, () => this.pushSelection());
+    }
+
+    pushSelection() {
+        const { selectionIndex, picked } = this.state;
+        if (!selectionIndex) return;
+        const { answerByKey, answerColors } = selectionColouring(selectionIndex, picked);
+        this.setState({ answerByKey, answerColors }, () => {
+            this.post({ type: 'updateFilter', answerByKey, answerColors, hiddenAnswers: [], force: true });
+            this.post({ type: 'clearSelection' });
+        });
+    }
+
+    // A search only finds the house; picking stays a deliberate tap.
+    onSelectionTap(structureId, search) {
+        if (search) return;
+        const outcome = tapOutcome(this.state.selectionIndex || { byKey: {} }, structureId);
+        if (outcome.type === 'toggle') {
+            this.togglePick(outcome.uuid);
+        } else if (outcome.type === 'choose') {
+            this.post({ type: 'clearSelection' });
+            this.setState({ chooser: { number: structureId, candidates: outcome.candidates }, notice: null });
+        } else {
+            this.post({ type: 'clearSelection' });
+            this.setState({ notice: `#${structureId}: nobody here can be selected for this question.` });
+        }
+    }
+
+    togglePick(uuid) {
+        const { multi } = this.selection;
+        const picked = toggleSelection(this.state.picked, uuid, multi);
+        this.setState({ picked, notice: null, chooser: multi ? this.state.chooser : null,
+            offMapOpen: multi && this.state.offMapOpen }, () => this.pushSelection());
+    }
+
+    finishSelection() {
+        const { onDone } = this.selection;
+        const picked = this.state.picked;
+        TypedTransition.from(this).goBack();
+        if (onDone) onDone(picked);
+    }
+
+    describePick(uuid) {
+        const subject = this.context.getService(IndividualService).findByUUID(uuid);
+        return subject ? { uuid, label: subject.nameString, number: '', household: '' } : null;
+    }
+
+    pickRows(candidates) {
+        const picked = new Set(this.state.picked);
+        const { multi, kind } = this.selection;
+        return candidates.map(candidate => {
+            const on = picked.has(candidate.uuid);
+            const mark = multi ? (on ? '☑' : '☐') : (on ? '◉' : '○');
+            return {
+                key: candidate.uuid,
+                label: `${mark}  ${candidate.label}`,
+                subLabel: kind === 'member' ? `#${candidate.number}${candidate.household ? ` · ${candidate.household}` : ''}` : null,
+                active: on,
+                onPress: () => this.togglePick(candidate.uuid),
+            };
+        });
+    }
+
+    renderChooser() {
+        const { chooser } = this.state;
+        if (!chooser) return null;
+        const { kind, multi } = this.selection;
+        const what = kind === 'member' ? (multi ? 'members' : 'a member') : (multi ? 'households' : 'a household');
+        return this.renderPicker({
+            visible: true,
+            title: `#${chooser.number} — choose ${what}`,
+            rows: this.pickRows(chooser.candidates),
+            onClose: () => this.setState({ chooser: null }),
+        });
+    }
+
+    renderOffMap() {
+        const { offMapOpen, selectionIndex } = this.state;
+        if (!offMapOpen || !selectionIndex) return null;
+        return this.renderPicker({
+            visible: true,
+            title: 'Not on the map',
+            rows: this.pickRows(candidatesOffMap(selectionIndex, this.structureKeyList())),
+            onClose: () => this.setState({ offMapOpen: false }),
+        });
+    }
+
+    renderSelectionLegend() {
+        const { answerByKey, selectionIndex, legendOpen } = this.state;
+        const counts = selectionCounts(answerByKey, this.structureKeyList());
+        const offMap = selectionIndex ? candidatesOffMap(selectionIndex, this.structureKeyList()).length : 0;
+        const chip = (key, color, label, onPress = null) => (
+            <TouchableOpacity key={key} style={[styles.legendItem, styles.legendChip]} disabled={!onPress} onPress={onPress}>
+                {color && <View style={[styles.swatch, { backgroundColor: color }]} />}
+                <Text style={styles.legendText}>{label}</Text>
+            </TouchableOpacity>
+        );
+        return (
+            <View style={styles.legend}>
+                <TouchableOpacity style={styles.legendBar} onPress={() => this.setState({ legendOpen: !legendOpen })}>
+                    <Text style={styles.legendBarText}>{this.selection.title}</Text>
+                    <AvniIcon name={legendOpen ? 'expand-less' : 'expand-more'} type="MaterialIcons" style={styles.legendBarIcon} />
+                </TouchableOpacity>
+                {legendOpen && (
+                    <View style={styles.legendContent}>
+                        <TouchableOpacity style={[styles.legendItem, styles.legendChip]} onPress={() => this.toggleLabels('showAllLabels')}>
+                            <AvniIcon name={this.state.showAllLabels ? 'check-box' : 'check-box-outline-blank'} type="MaterialIcons" style={styles.checkbox} />
+                            <Text style={styles.legendText}>House numbers</Text>
+                        </TouchableOpacity>
+                        {chip(SELECTED, SELECTION_COLORS[SELECTED], `${SELECTED} (${counts[SELECTED]})`)}
+                        {chip(SELECTABLE, SELECTION_COLORS[SELECTABLE], `${SELECTABLE} (${counts[SELECTABLE]})`)}
+                        {chip('none', STATUS_COLORS.filteredOut.fill, 'Not eligible')}
+                        {offMap > 0 && chip('offMap', null, `${offMap} not on the map ›`, () => this.setState({ offMapOpen: true }))}
+                    </View>
+                )}
+            </View>
+        );
+    }
+
+    renderSelectionTray() {
+        const { picked, selectionIndex } = this.state;
+        const items = trayItems(selectionIndex || { byUuid: {} }, picked, uuid => this.describePick(uuid));
+        const { kind } = this.selection;
+        return (
+            <View style={styles.tray}>
+                <View style={styles.trayHeader}>
+                    <Text style={styles.trayCount}>
+                        {items.length === 0 ? `Tap a green house to select ${kind === 'member' ? 'its members' : 'it'}` : `${items.length} selected`}
+                    </Text>
+                    <TouchableOpacity style={styles.confirmBtn} onPress={() => this.finishSelection()}>
+                        <Text style={styles.confirmBtnText}>Done</Text>
+                        <AvniIcon name="check" type="MaterialIcons" style={styles.confirmBtnIcon} />
+                    </TouchableOpacity>
+                </View>
+                {items.length > 0 && (
+                    <ScrollView style={styles.trayList} contentContainerStyle={styles.trayListContent} nestedScrollEnabled={true}>
+                        {items.map(item => (
+                            <View key={item.uuid} style={styles.trayChip}>
+                                <Text style={styles.trayChipText} numberOfLines={1}>
+                                    {item.label}{kind === 'member' && item.number ? ` · #${item.number}` : ''}
+                                </Text>
+                                <TouchableOpacity onPress={() => this.togglePick(item.uuid)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <AvniIcon name="close" type="MaterialIcons" style={styles.trayChipClose} />
+                                </TouchableOpacity>
+                            </View>
+                        ))}
+                    </ScrollView>
+                )}
+            </View>
+        );
+    }
+
     handleSearch() {
         const key = structureKey(this.state.searchText);
         if (!key) return;
@@ -684,18 +868,22 @@ class MapPickerScreen extends AbstractComponent {
     onWebViewMessage(event) {
         try {
             const data = JSON.parse(event.nativeEvent.data);
-            if (data.type === 'structureSelected') {
+            if (data.type === 'structureSelected' && this.state.select) {
+                this.onSelectionTap(data.structureId, data.search);
+            } else if (data.type === 'structureSelected') {
                 const selectedEntry = this.state.statusMap[structureKey(data.structureId)] || null;
                 this.setState({ selected: data.structureId, selectedEntry, household: this.summarise(selectedEntry) });
             } else if (data.type === 'ready') {
                 Perf.mark('map.pageReady', {sinceOpen: Date.now() - this.openedAt});
+                if (this.state.select) this.pushSelection();
             } else if (data.type === 'tilesUnavailable') {
                 if (!this.state.notice) this.setState({ notice: 'No internet: satellite imagery is unavailable, structures are still shown.' });
             } else if (data.type === 'loadError') {
                 General.logError('MapPickerScreen', new Error(`map page could not load structures: ${data.message}`));
                 alert(`Could not draw the structures of ${this.state.slumName}. Please sync and try again.`);
             } else if (data.type === 'searchNotFound') {
-                this.offerExtraHouse(this.state.searchText);
+                if (this.state.select) this.setState({ notice: `#${this.state.searchText} is not on this map.` });
+                else this.offerExtraHouse(this.state.searchText);
             }
         } catch (e) {
             // ignore malformed messages from the page
@@ -936,7 +1124,7 @@ function main() {
                     selectedLayer = found;
                     map.fitBounds(found.getBounds(), {maxZoom:20, animate:true});
                     window.ReactNativeWebView.postMessage(JSON.stringify({
-                        type:'structureSelected', structureId:found.feature.properties.s
+                        type:'structureSelected', structureId:found.feature.properties.s, search:true
                     }));
                 } else {
                     window.ReactNativeWebView.postMessage(JSON.stringify({type:'searchNotFound'}));
@@ -964,7 +1152,7 @@ function main() {
                 answerColors = data.answerColors;
                 hiddenAnswers = {};
                 (data.hiddenAnswers || []).forEach(function(label) { hiddenAnswers[label] = true; });
-                filterActive = Object.keys(answerByKey).length > 0;
+                filterActive = !!data.force || Object.keys(answerByKey).length > 0;
                 refreshAll();
                 updateLabels();
             }
@@ -1143,6 +1331,7 @@ if (window.L) {
         const dateFilter = this.activeFilterEntry();
         const datesApply = !noStructures && dateFilter && dateFilter.hasDates && !_.isEmpty(_.get(customDefinitions, 'datePresets'));
         if (noStructures && slums.length <= 1) return null;
+        if (this.state.select && slums.length <= 1) return null;
         const extras = noStructures ? 0 : this.extrasNotOnMap().length;
         const { filtersBuilt } = this.state;
         const filterItems = [{ label: 'Survey status', value: STATUS_FILTER },
@@ -1167,7 +1356,7 @@ if (window.L) {
                         })}
                     </View>
                 )}
-                {!noStructures && (
+                {!noStructures && !this.state.select && (
                     <View style={styles.control}>
                         {dropdown({
                             items: filterItems, value: activeFilter || STATUS_FILTER, open: filterOpen, searchable: true,
@@ -1185,7 +1374,7 @@ if (window.L) {
                         })}
                     </View>
                 )}
-                {datesApply && (
+                {datesApply && !this.state.select && (
                     <View style={styles.control}>
                         {dropdown({
                             items: windowChoices(customDefinitions.datePresets).map(({ id, label }) => ({ label, value: id })),
@@ -1196,7 +1385,7 @@ if (window.L) {
                         })}
                     </View>
                 )}
-                {!noStructures && (
+                {!noStructures && !this.state.select && (
                     <TouchableOpacity style={styles.extraButton} onPress={() => this.setState({ extraMenuOpen: true })}>
                         <AvniIcon name="home-plus-outline" type="MaterialCommunityIcons" style={styles.extraIcon} />
                         {extras > 0 && (
@@ -1339,6 +1528,26 @@ if (window.L) {
             );
         }
 
+        if (noStructures && this.state.select) {
+            return (
+                <CHSContainer style={styles.container}>
+                    <AppHeader title={slumName || 'Slum map'} func={() => this.goBack()} hideIcon={true} />
+                    {this.renderControls()}
+                    {this.renderChooser()}
+                    <Text style={styles.noMapText}>{this.state.noStructuresMessage}</Text>
+                    <ScrollView style={styles.mapContainerLight}>
+                        {this.pickRows(this.state.selectionIndex ? candidatesOffMap(this.state.selectionIndex, []) : []).map(row => (
+                            <TouchableOpacity key={row.key} style={styles.pickerRow} onPress={row.onPress}>
+                                <Text style={[styles.pickerText, row.active && styles.pickerTextActive]}>{row.label}</Text>
+                                {row.subLabel ? <Text style={styles.pickerSubText}>{row.subLabel}</Text> : null}
+                            </TouchableOpacity>
+                        ))}
+                    </ScrollView>
+                    {this.renderSelectionTray()}
+                </CHSContainer>
+            );
+        }
+
         if (noStructures) {
             return (
                 <CHSContainer style={styles.container}>
@@ -1365,10 +1574,10 @@ if (window.L) {
                     </TouchableOpacity>
                 )}
 
-                {this.renderDuplicatePicker()}
-                {this.renderExtraMenu()}
-                {this.renderExtraList()}
-                {this.renderExtraPrompt()}
+                {this.state.select ? this.renderChooser() : this.renderDuplicatePicker()}
+                {this.state.select ? this.renderOffMap() : this.renderExtraMenu()}
+                {!this.state.select && this.renderExtraList()}
+                {!this.state.select && this.renderExtraPrompt()}
 
                 <View style={styles.searchBar}>
                     <AvniIcon name="search" type="MaterialIcons" style={styles.searchIcon} />
@@ -1391,7 +1600,7 @@ if (window.L) {
 
                 {this.renderSuggestions()}
                 {this.renderControls()}
-                {this.renderLegend()}
+                {this.state.select ? this.renderSelectionLegend() : this.renderLegend()}
 
                 <View style={styles.mapContainer}>
                     {geojson && center && (
@@ -1420,8 +1629,8 @@ if (window.L) {
                     )}
                 </View>
 
-                {this.renderHouseholdCard()}
-                {this.renderBottomBar()}
+                {!this.state.select && this.renderHouseholdCard()}
+                {this.state.select ? this.renderSelectionTray() : this.renderBottomBar()}
             </CHSContainer>
         );
     }
@@ -1502,6 +1711,16 @@ const styles = StyleSheet.create({
     pickerText: { fontSize: 16, color: Colors.DefaultPrimaryColor },
     pickerTextActive: { color: Colors.AccentColor, fontWeight: '600' },
     pickerSubText: { fontSize: 12, color: Colors.SecondaryText, marginTop: 2 },
+    tray: { backgroundColor: Colors.cardBackgroundColor, borderTopWidth: 1, borderTopColor: Colors.InputBorderNormal, paddingHorizontal: 16, paddingVertical: 10 },
+    trayHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+    trayCount: { flex: 1, fontSize: 14, color: Colors.DefaultPrimaryColor },
+    trayList: { maxHeight: 120, marginTop: 8 },
+    trayListContent: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    trayChip: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', paddingLeft: 10, paddingRight: 6, paddingVertical: 5, borderRadius: 14, backgroundColor: Colors.GreyContentBackground, borderWidth: 1, borderColor: Colors.InputBorderNormal },
+    trayChipText: { flexShrink: 1, fontSize: 13, color: Colors.DefaultPrimaryColor },
+    trayChipClose: { fontSize: 18, color: Colors.ActionButtonColor },
+    noMapText: { padding: 16, fontSize: 14, color: Colors.SecondaryText },
+    mapContainerLight: { flex: 1, backgroundColor: Colors.cardBackgroundColor },
 });
 
 export default MapPickerScreen;
