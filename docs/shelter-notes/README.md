@@ -6,7 +6,7 @@ with the code it describes and visible to anyone with the fork.
 - **Fork:** `ShelterAssociates/avni-client`
 - **Our branch:** `shelter-master` — all Shelter work
 - **Mirror branch:** `master` — always byte-identical to `avniproject/avni-client`, never receives our commits
-- **State:** 30 Shelter work commits, merged with upstream `3ac4abc18` (18.3) on 2026-11-28
+- **State:** 33 Shelter work commits, merged with upstream `3ac4abc18` (18.3) on 2026-11-28; release 2.5.0
 
 ## The documents
 

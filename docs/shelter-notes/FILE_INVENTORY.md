@@ -11,15 +11,15 @@ What this fork changes, and where future upstream merges will hurt.
 
 | Metric | Count |
 |---|---|
-| Tracked files in repo | 1520 |
-| Files we added | 50 |
-| Avni files we modified | 28 |
+| Tracked files in repo | 1527 |
+| Files we added | 56 |
+| Avni files we modified | 29 |
 | Avni files we deleted | 0 |
-| **Our total footprint** | **78 files, +8814 / −108** |
+| **Our total footprint** | **85 files, +9788 / −112** |
 
 We delete nothing of Avni's and add far more than we change — the work is overwhelmingly additive, which is why merges have stayed cheap so far.
 
-The footprint counts **code only**. These fork notes are a further 38 files under `docs/shelter-notes/`; upstream has nothing at those paths, so they cannot conflict and are left out of the conflict-surface arithmetic. Measured at the 18.3 merge, `015530277` (2026-11-28).
+The footprint counts **code only**. These fork notes are a further 38 files under `docs/shelter-notes/`; upstream has nothing at those paths, so they cannot conflict and are left out of the conflict-surface arithmetic. Measured at release 2.5.0, `552ad7f38` (2026-11-28).
 
 ## Regenerating this document
 
@@ -40,15 +40,18 @@ done | sort -k2 -rn
 
 ---
 
-## 1. Files we added (50)
+## 1. Files we added (56)
 
 Upstream has no file at these paths, so **these can never conflict.** Safe by construction.
 
-### GIS core — `src/gis/` (21 files, 1638 lines)
+### GIS core — `src/gis/` (24 files, 1847 lines)
 
 | File | Lines |
 |---|---|
-| `src/gis/customFilters.js` | 301 |
+| `src/gis/customFilters.js` | 336 |
+| `src/gis/subjectPicker.js` | 114 |
+| `src/gis/appVersion.js` | 32 |
+| `src/gis/appStatus.js` | 28 |
 | `src/gis/householdSweep.js` | 216 |
 | `src/gis/mapData.js` | 191 |
 | `src/gis/GisMappingQueue.js` | 106 |
@@ -70,21 +73,22 @@ Upstream has no file at these paths, so **these can never conflict.** Safe by co
 | `src/gis/mapEntry.js` | 9 |
 | `src/gis/gisFile.js` | 11 |
 
-### Views and services (5 files, 1731 lines)
+### Views and services (6 files, 2043 lines)
 
 | File | Lines | Purpose |
 |---|---|---|
-| `src/views/MapPickerScreen.js` | 1498 | the map screen itself |
-| `src/service/GisSyncService.js` | 114 | pulls GIS data on sync; the newest download replaces the slum file |
+| `src/views/MapPickerScreen.js` | 1726 | the map screen itself |
+| `src/service/GisSyncService.js` | 131 | pulls GIS data on sync; the newest download replaces the slum file; then asks for the minimum app version |
 | `src/views/gis/MapChoices.js` | 54 | "what are you filling?" chooser |
 | `src/views/gis/NoStructures.js` | 50 | stands in for the map when a sync brings no structures |
 | `src/views/common/BrandLogos.js` | 15 | Avni × Shelter logo pair |
+| `src/views/gis/AppUpdateGate.js` | 67 | *Update required* screen and the newer-version reminder |
 
-### Tests — `test/gis/` + `test/service/` (20 files, 2576 lines)
+### Tests — `test/gis/` + `test/service/` (22 files, 2575 lines)
 
-`GisConfigTest` · `GisMappingQueueTest` · `colorCodingTest` · `extraHouseholdsTest` · `filterColorsTest` · `gisFileTest` · `householdSummaryTest` · `mapCenterTest` · `mapDataTest` · `mapEntryTest` · `mapRegistrationFormsTest` · `observationAnswersTest` · `structureNumberTest` · `customFiltersTest` · `dateWindowTest` · `filterDataTest` · `formRecordsTest` · `householdSweepTest` · `slumSummaryTest` · `GisSyncServiceTest` (in `test/service/`)
+`GisConfigTest` · `GisMappingQueueTest` · `colorCodingTest` · `extraHouseholdsTest` · `filterColorsTest` · `gisFileTest` · `householdSummaryTest` · `mapCenterTest` · `mapDataTest` · `mapEntryTest` · `mapRegistrationFormsTest` · `observationAnswersTest` · `structureNumberTest` · `customFiltersTest` · `dateWindowTest` · `filterDataTest` · `formRecordsTest` · `householdSweepTest` · `slumSummaryTest` · `subjectPickerTest` · `appVersionTest` · `GisSyncServiceTest` (in `test/service/`)
 
-**241 tests, all passing** as of `015530277` (2026-11-28). `GisSyncServiceTest` is the only one
+**291 tests, all passing** as of `552ad7f38` (2026-11-28). `GisSyncServiceTest` is the only one
 that is not a pure-function test: it mocks `react-native-fs` onto a real temp directory, because
 what it checks is which file survives a failed or interrupted download.
 
@@ -99,9 +103,9 @@ what it checks is which file survives a failed or interrupted download.
 
 ---
 
-## 2. Avni files we modified (28) — the conflict surface
+## 2. Avni files we modified (29) — the conflict surface
 
-**Only these 28 files can ever conflict.** Ranked by risk = how often upstream churns the file × how deeply we cut into it.
+**Only these 29 files can ever conflict.** Ranked by risk = how often upstream churns the file × how deeply we cut into it.
 
 ### 🔴 High risk — expect a conflict on most merges
 
@@ -127,17 +131,17 @@ what it checks is which file survives a failed or interrupted download.
 | `android/app/build.gradle` | +8 / −0 | 16 | asset/packaging config |
 | `src/views/LandingView.js` | +17 / −0 | 14 | floating map button + `MapChoices`. **Conflicted in the Nov 2026 merge** (adjacent imports) — keep both sides |
 | `src/views/MenuView.js` | +7 / −1 | 13 | menu entry for the map |
-| `src/utility/CHSNavigator.js` | +40 / −1 | 9 | **conflicted in the Nov 2026 merge** (our map-picker methods and upstream's `navigateBackToSource` added in the same spot) — keep both |
+| `src/utility/CHSNavigator.js` | +49 / −1 | 9 | **conflicted in the Nov 2026 merge** (our map-picker methods and upstream's `navigateBackToSource` added in the same spot) — keep both |
 | `src/views/common/FullScreenLoader.js` | +3 / −2 | 2 | optional `message` line under the spinner |
 
 ### 🟢 Low risk — rarely or never conflicts
 
 | File | Our change | Upstream commits/yr |
 |---|---|---|
-| `src/utility/CHSNavigator.js` | +40 / −1 | 9 |
 | `src/views/LoginView.js` | +3 / −3 | 8 |
 | `src/action/subject/SubjectRegisterActions.js` | +19 / −1 | 8 |
-| `src/App.js` | +3 / −3 | 5 |
+| `src/App.js` | +5 / −4 | 5 |
+| `src/views/form/formElement/SubjectFormElement.js` | +72 / −3 | 1 |
 | `.gitignore` | +2 / −0 | 5 |
 | `src/views/subject/SubjectRegisterView.js` | +1 / −0 | 4 |
 | `src/views/common/AppHeader.js` | +14 / −6 | 2 |

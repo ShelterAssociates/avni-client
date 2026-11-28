@@ -149,6 +149,26 @@ Two or more households registered on the same house number (offline double regis
 - Start-up/"Upgrading database" page, login, server-URL page, unhandled-error page: **Avni logo × Shelter Associates logo** side by side (`src/views/common/BrandLogos.js`).
 - Assets in the **generic** flavour only: `android/app/src/generic/assets/{shelter-logo.png (white), shelter-logo-dark.png}`; Avni's `logo.png`/`splash_logo.png` untouched.
 
+### 3.9 Answering Subject questions from the map (`src/gis/subjectPicker.js`)
+A Subject-type question (an answer that is a household or a person) shows a map button instead of
+Avni's search page when its subject type is drawn on the map (`household`) or is a member of a type
+that is (`member`); `SubjectFormElement.renderSearchIcon` decides, `CHSNavigator.navigateToMapSelect`
+opens `MapPickerScreen` in mode `select`. Eligible = the form's `answersToShow` minus
+`answersToExclude`. Houses are coloured through the page's filter channel (*Selected* / *Can be
+selected* / grey) with `force: true`. A tap toggles a lone household or opens a chooser (several
+households, or a house's members); picks collect in a tray; Done writes back only the difference,
+batched for a top-level question, because Avni's answer actions toggle. Eligible households without
+a footprint are listed under *N not on the map*. Avni's ≤30 tick list is unchanged. Detail:
+`commits/32-...`.
+
+### 3.10 Minimum supported version (`src/gis/appVersion.js`, `appStatus.js`, `views/gis/AppUpdateGate.js`)
+After every successful sync `GisSyncService.checkAppStatus` reads `GET /component/avni_app_status/`
+(§5.1) and stores it in `files/gis/app_status.json`. `AppUpdateGate`, wrapped round the routes in
+`App.js`, shows a full-screen *Update required* with only **Close app** when
+`DeviceInfo.getVersion()` is below `min_version`, at every start and offline, and a dismissible
+reminder below `latest_version`. Fails open (unreachable server, unreadable version) and never
+blocks `__DEV__` builds. Detail: `commits/33-...`.
+
 ### 3.8 Configuration (`src/gis/GisConfig.js`)
 `GIS_SERVER_URL` and `GIS_API_KEY` are baked into `src/framework/Config.js` by the Makefile (`GIS_SERVER_URL=… GIS_API_KEY=… make as_prod flavor=generic`), never committed. Without both, every GIS feature silently stays off (no sync, no map button). The key is sent as header `X-Avni-Gis-Key`.
 
@@ -177,13 +197,17 @@ Two or more households registered on the same house number (offline double regis
 | `src/gis/dateWindow.js` | Financial-year and custom date windows | `dateWindowTest.js` |
 | `src/gis/filterData.js` | Per-slum swept records kept on disk so a later open needs no sweep | `filterDataTest.js` |
 | `src/gis/slumSummary.js` | Keeps only house numbers and metadata of a parsed slum file, not the geometry | `slumSummaryTest.js` |
+| `src/gis/subjectPicker.js` | Subject questions from the map: target, eligibility, index, tap outcome, colouring, tray, off-map list, toggle diff, initial slum | `subjectPickerTest.js` |
+| `src/gis/appVersion.js` | Version comparison and the blocked / reminder / ok verdict | `appVersionTest.js` |
+| `src/gis/appStatus.js` | The server's last app status on disk, plus listeners for the open screen | `GisSyncServiceTest.js` |
+| `src/views/gis/AppUpdateGate.js` | *Update required* screen and the reminder, round the app's routes | — |
 | `src/gis/mapBrowser.js` | Registrable subject types, registration choices, work lists, `openMapBrowser` (Realm-backed glue, no unit tests) | — |
 | `src/service/GisSyncService.js` | Download per slum at sync; progress messages | — |
 | `src/views/MapPickerScreen.js` | The screen + the Leaflet page template | — |
 | `src/views/gis/MapChoices.js` | "What are you filling?" popup | — |
 | `src/views/common/BrandLogos.js` | Avni × Shelter logo pair | — |
 
-Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (241 tests with `test/service/GisSyncServiceTest.js`).
+Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (291 tests with `test/service/GisSyncServiceTest.js`).
 
 ### Upstream files touched (kept minimal — see the merge guide for each hunk)
 `Makefile`, `.gitignore`, `android/app/build.gradle`, `package.json` (+`@turf/turf`, `leaflet`), `App.js`, `ServerUrlConfiguration.js`, `action/subject/SubjectRegisterActions.js`, `framework/errorHandling/UnhandledErrorView.js`, `service/AllServices.js`, `state/SubjectRegistrationState.js`, `utility/CHSNavigator.js`, `views/LandingView.js`, `views/LoginView.js`, `views/MenuView.js`, `views/RegisterView.js`, `views/SyncComponent.js`, `views/common/AppHeader.js`, `views/index.js`, `views/subject/SubjectRegisterView.js`, `translations/*.json` (keys `slumMap`, `openingMap`, `mapWhatAreYouFilling`).
@@ -210,6 +234,8 @@ Run the unit tests with `cd packages/openchs-android && npx jest test/gis` (241 
 - 404 when the uuid is not in `avni/data/slum_location_uuids.json` (slum id → Avni AddressLevel uuid). **Every slum that should have a map needs a line there.**
 
 **`POST /component/map_subject_to_structure/`** `{"subject_uuid","structure_id","avni_uuid"}` → upserts `SubjectStructureMapping` (component resolved from `Structure`/`HouseBaseLayer` by house number, accepting `35` and `0035`).
+
+**`GET /component/avni_app_status/`** → `{min_version, latest_version, message}` from the newest active `avni.AvniAppRelease` (all `null` when none). Admin: Avni → *Avni app releases*. Shelter branch `feature/avni-app-min-version` (from `live`), commit `8922473f`; deploy with `makemigrations`/`migrate avni` (migrations are generated per server and git-ignored).
 
 ### 5.2 Model / migration
 `avni.AvniMapFilter` (migration `avni/migrations/0002_avnimapfilter.py`): `question` FK → `AvniFormQuestion` (the cached Avni form questions; limited to coded, active), derived `concept_uuid` (unique) / `concept_name`, `order`, `is_active`. `on_delete=PROTECT`.

@@ -35,6 +35,9 @@ One file per commit. The first 25 were written on base upstream `9f7bda055`; ups
 | 28 | [`9283dca4f`](28-9283dca4f-latest-sync-owns-the-map.md) | 2026-10-14 | gis: the newest sync owns the map, and a slum with no structures offers the extra-household flow |
 | 29 | [`9cfb0f517`](29-9cfb0f517-legend-counts-and-collapse.md) | 2026-10-14 | gis: count every category in the map legend, and let the legend collapse |
 | 30 | [`9292637a3`](30-9292637a3-one-sweep-serves-every-filter.md) | 2026-11-28 | gis: one sweep serves every map filter, with custom form filters and a disk cache |
+| 31 | [`4c280ac62`](31-4c280ac62-filters-a-house-can-carry.md) | 2026-11-28 | gis: offer only the filters a house on this map can carry, once each |
+| 32 | [`2521cee02`](32-2521cee02-subject-questions-from-the-map.md) | 2026-11-28 | gis: answer a household or member question by tapping houses on the slum map |
+| 33 | [`552ad7f38`](33-552ad7f38-minimum-app-version.md) | 2026-11-28 | gis: close the app when the Shelter server says this build is too old |
 
 ## Phases
 
@@ -48,4 +51,5 @@ One file per commit. The first 25 were written on base upstream `9f7bda055`; ups
 | 6 | 24 | Field feedback: the Realm crash and interface problems |
 | 7 | 25 | Configurability: server-driven map selection, navigation, houses off the map |
 | 8 | 28-29 | The slum file follows the server: deletions and renumbering reach the map, no-structure slums get a screen, the legend counts and folds |
-| 9 | 30 | Filters that scale to a large slum: one sweep for every filter, server-defined custom filters, a disk cache |
+| 9 | 30-31 | Filters that scale to a large slum: one sweep for every filter, server-defined custom filters, a disk cache, only the filters a house can carry |
+| 10 | 32-33 | The map as an answer to Subject questions, and a minimum supported version - released as 2.5.0 |

@@ -4,7 +4,7 @@ Everything the Shelter build of the Avni mobile app does that stock Avni does no
 Written for whoever picks this up next: field staff explaining it, an admin configuring it,
 or a developer changing it.
 
-_Current release: 1.2.1. Fork of `avni-client` (`ShelterAssociates/avni-client`), branch `shelter-master`._
+_Current release: 2.5.0 (28 November 2026). Fork of `avni-client` (`ShelterAssociates/avni-client`), branch `shelter-master`._
 
 ---
 
@@ -94,6 +94,13 @@ menstrual hygiene) colour the house if any member matches, and the legend reads
 
 The figures come from the phone's own synced data, so they are as current as the last sync. A
 worker sees only the forms the Avni account is allowed to view.
+
+**What the list leaves out.** Only forms that a house on this map can carry are offered: the map's
+own subject type, plus member forms that roll up to the house. An optional form nobody in the slum
+has ever filled is left out; a *required* form always stays, because nobody having filled it is
+the work still to do. Two forms with the same name are told apart, e.g. *Monitoring Form
+(Household)* and *Monitoring Form (Detailed Socio Economic Survey)*. A worker whose Avni groups
+allow none of the preset's forms sees no work-done filters.
 
 The first time a large slum's filters are opened the phone reads the slum once (about a minute on
 the largest) and keeps the result, so later opens are immediate. A full-screen *"Preparing filters
@@ -254,6 +261,37 @@ label updates, the filter counts update, and the household card refreshes — wi
 
 ---
 
+## 3a. Answering a household or member question from the map
+
+Some questions are answered with households or people, for example *Households served* on the
+Material Delivery Register or *Members who attended* on the Meeting & Mobilization form. Avni shows
+a tick list up to 30 choices; beyond that it used to open a search page where every household had
+to be found and picked one at a time. Where the households live on the slum map, that question now
+shows a **map** button instead.
+
+```
+ Households served *  [🗺]          ← tap the map button
+ ┌──────────────────────────────┐
+ │  slum map                    │   green  = can be selected
+ │   ▢ ▢ ▣ ▢   ▣ = selected     │   blue   = selected
+ │   ▢ ▣ ▢ ░   ░ = not eligible │   grey   = not eligible
+ └──────────────────────────────┘
+ 3 selected                [Done ✓]
+ #0012 · Pawar ×  #0014 · More ×  #0031 ×
+```
+
+- **Households**: tap a green house to select it, tap again to remove it. If two households are
+  registered on one house, the app asks which.
+- **Members**: tap a house to see its members who can be chosen, tick the ones you want. The list
+  at the bottom shows each as *Name · #house*.
+- Only what the form allows can be chosen. If the form lists only eligible households (the
+  Delivery Register does), only those are green.
+- A chosen household that has no footprint on the map can be picked from *N not on the map*.
+- **Done** puts the selection in the form; the back arrow leaves the answer unchanged.
+- With 30 choices or fewer, Avni's own tick list still shows.
+
+---
+
 ## 4. Getting to the map
 
 Three ways in:
@@ -320,6 +358,12 @@ which structures a form is expected for. A preset applies to a slum, a city or e
 specific winning. `python manage.py seed_filter_preset` fills one with every active form of a
 subject type; trim it afterwards in the admin.
 
+### 6.5 Forcing phones to update
+Shelter admin → **Avni → Avni app releases** → add a row: **minimum version** (e.g. `2.5.0`),
+optionally **latest version**, and the **message** phones show. The newest active row is the one
+sent. Phones pick it up at their next sync. To lift a block, switch the row off. Version numbers are
+dotted numbers only. Needs the server change from branch `feature/avni-app-min-version` deployed.
+
 ---
 
 ## 7. Sync
@@ -359,6 +403,22 @@ yet. Only the slum boundary is shown."*
 - Both logos side by side on the start-up, login, server-address and error screens
 - The map screen fits the device's navigation bar, so its bottom buttons are never hidden behind
   the system back/home buttons
+
+---
+
+## 9a. Keeping every phone on a supported version
+
+The app is shared over WhatsApp or by the developer, so a phone can keep an old version for months.
+After every successful sync the app asks the Shelter server which versions are still allowed:
+
+- **Older than the minimum**: a full screen says *Update required*, shows the developer's message
+  (by default *"Please install the latest version shared by the developer, then open the app
+  again."*) with the installed and required versions, and has only **Close app**. It shows again
+  every time the app is opened, even offline, until the newer version is installed.
+- **Older than the latest version, but not the minimum**: a reminder that can be dismissed.
+
+The check runs only after a sync has uploaded everything, so closing the app loses nothing. If the
+server cannot be reached the app keeps working.
 
 ---
 
