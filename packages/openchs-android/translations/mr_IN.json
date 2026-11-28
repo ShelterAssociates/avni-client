@@ -426,6 +426,10 @@
     "guidedCaptureMisconfigured": "मार्गदर्शन सेट-अपमध्ये समस्या आहे. या फोटोसाठी कॅप्चर थांबवले आहे — कृपया आपल्या पर्यवेक्षकांना कळवा.",
     "Retake": "पुन्हा घ्या",
     "Use photo": "फोटो वापरा",
-    "Open settings": "सेटिंग्ज उघडा"
+    "Open settings": "सेटिंग्ज उघडा",
+    "mapReadingSlum": "वस्तीचा नकाशा वाचत आहे...",
+    "mapColouringHouses": "घरांना रंग देत आहे...",
+    "mapPreparingFilters": "या वस्तीसाठी फिल्टर तयार करत आहे...",
+    "mapApplyingFilter": "फिल्टर लावत आहे..."
   }
 }

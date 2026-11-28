@@ -5,9 +5,10 @@
 import {Concept, Privilege} from "avni-models";
 import _ from "lodash";
 import {structureKey} from "./structureNumber";
-import {answerIndex, combinedAnswerLabel, hasAnswer, valueLabeller} from "./observationAnswers";
+import {combinedAnswerLabel, valueLabeller} from "./observationAnswers";
 import {assignAnswerColors, duplicateLabel, orderAnswerLabels} from "./colorCoding";
 import {presetAnswerColors} from "./filterColors";
+import {applyCustomFilter, buildCustomCatalog, isCustomFilter} from "./customFilters";
 
 export const DUPLICATES_FILTER_KEY = "__duplicates__";
 
@@ -27,6 +28,21 @@ export function buildStatusMap(subjects) {
         if (byKey[key].count > 1) byKey[key].status = STATUS.duplicate;
     });
     return byKey;
+}
+
+// One household folded into an existing status map, for coming back from a registration form:
+// re-walking every household of the slum to colour one new house costs seconds on a large slum.
+// Returns a new map; the duplicate rule is the same one buildStatusMap applies.
+export function mergeStatus(statusMap, subject) {
+    const key = structureKey(_.get(subject, "firstName"));
+    if (!key) return statusMap;
+    const existing = statusMap[key];
+    if (existing && _.includes(existing.uuids, subject.uuid)) return statusMap;
+    const uuids = [...(existing ? existing.uuids : []), subject.uuid];
+    return {
+        ...statusMap,
+        [key]: {status: uuids.length > 1 ? STATUS.duplicate : STATUS.registered, uuids, count: uuids.length},
+    };
 }
 
 export function duplicateCount(statusMap) {
@@ -83,66 +99,51 @@ export function codedConceptsOnForms(forms) {
     return _.uniqBy(_.flatMap(forms, codedConceptsOnForm), "uuid");
 }
 
-const nextTick = () => new Promise(resolve => setTimeout(resolve, 0));
-
-// Every household's raw answers to the given concepts, read from Realm once (in chunks, yielding to the
-// UI) so filters can be applied over and over without touching Realm again. Visits are only read when a
-// concept lives outside the registration form.
-export async function answerTable(subjects, concepts, {chunk = 100, yieldFn = nextTick, registrationOnly = false} = {}) {
-    const table = [];
-    for (let start = 0; start < subjects.length; start += chunk) {
-        if (start > 0) await yieldFn();
-        _.forEach(subjects.slice(start, start + chunk), subject => {
-            const index = answerIndex(subject, {registrationOnly});
-            const values = {};
-            _.forEach(concepts, concept => {
-                const observation = index[concept.uuid];
-                if (hasAnswer(observation)) values[concept.uuid] = observation.getValueWrapper().getValue();
-            });
-            table.push({key: structureKey(subject.firstName), values});
-        });
-    }
-    return table;
-}
-
-function countAnswers(table) {
+// How many households answered each concept, counted off the records the sweep already built.
+function countAnswers(records) {
     const counts = {};
-    _.forEach(table, ({values}) => _.forEach(values, (value, uuid) => { counts[uuid] = (counts[uuid] || 0) + 1; }));
+    _.forEach(records, ({answers}) => _.forEach(answers, (value, uuid) => { counts[uuid] = (counts[uuid] || 0) + 1; }));
     return counts;
 }
 
 // The filters to offer for this slum: one per coded question that at least
 // one household here has answered (in form order), plus a duplicates filter
 // when there are any. `canViewAnswers` false hides the concept filters.
-// {filters, table}: the filters to offer (see above) and the answer table they were counted from, which
-// applyFilter reuses.
-export async function buildFilterCatalog({concepts, subjects, statusMap, canViewAnswers = true, mapFilters = [], registrationConcepts = []}) {
+// {filters, records}: the filters to offer (see above) and the per-household records every one of
+// them was counted from. One sweep built those records; nothing here touches Realm.
+export function buildFilterCatalog({concepts, statusMap, canViewAnswers = true, customDefinitions = null, records = []}) {
     const filters = [];
-    let table = [];
     const duplicates = duplicateCount(statusMap);
     if (duplicates > 0) {
         filters.push({key: DUPLICATES_FILTER_KEY, label: "Duplicates", kind: "duplicates", count: duplicates});
     }
+    // What work is outstanding comes before what households answered: the dropdown is a long list,
+    // and a worker looking for "which survey is missing" should not scroll past every question first.
+    if (customDefinitions && canViewAnswers) {
+        filters.push(...buildCustomCatalog({records, definitions: customDefinitions}));
+    }
     if (canViewAnswers) {
-        const chosen = chosenConcepts(concepts, mapFilters);
-        const registrationOnly = _.every(chosen, concept => _.some(registrationConcepts, {uuid: concept.uuid}));
-        table = await answerTable(subjects, chosen, {registrationOnly});
-        const counts = countAnswers(table);
-        _.forEach(chosen, concept => {
+        const counts = countAnswers(records);
+        _.forEach(concepts, concept => {
             const count = counts[concept.uuid] || 0;
             if (count > 0) filters.push({key: concept.uuid, label: concept.name, kind: "concept", concept, count});
         });
     }
-    return {filters, table};
+    return {filters, records};
 }
 
-// The GIS server's admin-chosen filters (get_structures_for_avni "map_filters") first, in its order, then the rest.
-function chosenConcepts(concepts, mapFilters) {
+// Exactly the concepts an admin ticked on the GIS server (get_structures_for_avni "map_filters"),
+// in that order. Nothing is chosen there -> every coded question is offered, as before.
+//
+// This is also what the sweep reads observations for, so the choice is a cost as well as a list: on
+// a 7940-household slum, offering every question of every form meant 101 concepts and a build that
+// ran for minutes, for a server that had ticked one.
+export function chosenConcepts(concepts, mapFilters) {
     if (_.isEmpty(mapFilters)) return concepts;
     const norm = text => _.toLower(_.trim(text));
     const chosen = _.compact(mapFilters.map(({concept_uuid, concept_name}) =>
         _.find(concepts, c => c.uuid === concept_uuid) || _.find(concepts, c => norm(c.name) === norm(concept_name))));
-    return _.uniqBy([...chosen, ...concepts], "uuid");
+    return _.uniqBy(chosen, "uuid");
 }
 
 function conceptAnswerNames(concept, conceptService) {
@@ -160,12 +161,12 @@ function conceptAnswerNames(concept, conceptService) {
 // {answerByKey: {structureKey: label}, answerColors: {label: colour}} for a
 // concept filter. A structure with several households takes the first
 // household's answer.
-export function applyConceptFilter({table, concept, conceptService, filterStyles = []}) {
+export function applyConceptFilter({records, concept, conceptService, filterStyles = []}) {
     const answerByKey = {};
     const labels = valueLabeller(concept, conceptService);
-    _.forEach(table, ({key, values}) => {
+    _.forEach(records, ({key, answers}) => {
         if (!key || _.has(answerByKey, key)) return;
-        const label = combinedAnswerLabel(labels(values[concept.uuid]));
+        const label = combinedAnswerLabel(labels(_.get(answers, concept.uuid)));
         if (label) answerByKey[key] = label;
     });
     const ordered = orderAnswerLabels(_.values(answerByKey), conceptAnswerNames(concept, conceptService));
@@ -183,7 +184,8 @@ export function applyDuplicateFilter(statusMap) {
     return {answerByKey, answerColors: assignAnswerColors(ordered)};
 }
 
-export function applyFilter(filter, {table, conceptService, statusMap, filterStyles}) {
+export function applyFilter(filter, {conceptService, statusMap, filterStyles, records, customDefinitions, window}) {
     if (filter.kind === "duplicates") return applyDuplicateFilter(statusMap);
-    return applyConceptFilter({table, concept: filter.concept, conceptService, filterStyles});
+    if (isCustomFilter(filter)) return applyCustomFilter(filter, {records, definitions: customDefinitions, window});
+    return applyConceptFilter({records, concept: filter.concept, conceptService, filterStyles});
 }

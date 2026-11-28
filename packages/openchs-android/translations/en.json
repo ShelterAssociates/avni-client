@@ -678,6 +678,10 @@
     "General Visit": "General Visit",
     "Use Keycloak": "Use Keycloak",
     "Please update the app to access new features.": "Please update the app to access new features.",
-    "welcomeMessage": "Hi {{userName}}, Welcome!"
+    "welcomeMessage": "Hi {{userName}}, Welcome!",
+    "mapReadingSlum": "Reading slum map...",
+    "mapColouringHouses": "Colouring houses...",
+    "mapPreparingFilters": "Preparing filters for this slum...",
+    "mapApplyingFilter": "Applying filter..."
   }
 }

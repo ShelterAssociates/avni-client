@@ -26,13 +26,23 @@ import EntitySyncStatusService from '../service/EntitySyncStatusService';
 import GisSyncService from '../service/GisSyncService';
 import NoStructures from './gis/NoStructures';
 import { structureKey, STRUCTURE_KEY_SOURCE } from '../gis/structureNumber';
-import { STATUS_COLORS, ANSWER_STYLE, BOUNDARY_STYLE, DUPLICATE_STRIPES, statusLegend, answerLegend } from '../gis/colorCoding';
-import { hasStructures, mapCenter } from '../gis/mapCenter';
+import { STATUS_COLORS, ANSWER_STYLE, BOUNDARY_STYLE, DUPLICATE_STRIPES, statusLegend, answerLegend, legendCountText } from '../gis/colorCoding';
+import { summariseSlum } from '../gis/slumSummary';
+import * as filterData from '../gis/filterData';
+import FullScreenLoader from './common/FullScreenLoader';
 import { EXTRA_BLANK, EXTRA_ON_MAP, EXTRA_TAKEN, extraHouseholds, validateExtraHouse } from '../gis/extraHouseholds';
 import { householdSummary, recentHouseholds } from '../gis/householdSummary';
+import { parseDefinitions, permittedForms } from '../gis/customFilters';
+import { buildRecords, dateConceptsByForm } from '../gis/formRecords';
+import { sweep, sweepPlan } from '../gis/householdSweep';
+import GroupSubjectService from '../service/GroupSubjectService';
+import ProgramEncounterService from '../service/program/ProgramEncounterService';
+import ProgramEnrolmentService from '../service/ProgramEnrolmentService';
+import EncounterService from '../service/EncounterService';
+import { OVERALL, resolveWindow, windowChoices } from '../gis/dateWindow';
 import {
-    STATUS, buildStatusMap, buildFilterCatalog, applyFilter, canViewSubjectType, codedConceptsOnForms,
-    statusCounts, answerCounts,
+    STATUS, buildStatusMap, mergeStatus, buildFilterCatalog, applyFilter, canViewSubjectType, codedConceptsOnForms,
+    statusCounts, answerCounts, chosenConcepts,
 } from '../gis/mapData';
 
 const STATUS_FILTER = '__status__';
@@ -63,7 +73,10 @@ async function readSlumFile(path, mtime) {
     const cached = slumFiles[path];
     if (cached && cached.mtime === mtime) return cached.data;
     const text = await RNFS.readFile(path, 'utf8');
-    const data = Perf.time('map.parseGeojson', () => JSON.parse(text), {bytes: text.length});
+    const parsed = Perf.time('map.parseGeojson', () => JSON.parse(text), {bytes: text.length});
+    // Summarised straight away so the 7849 parsed footprints can be collected: the Leaflet page
+    // reads them from file:// itself and the app only ever needed the house numbers.
+    const data = Perf.time('map.summarise', () => summariseSlum(parsed), {features: _.size(parsed.features)});
     Perf.mark('map.readGeojson', {ms: Date.now() - t0});
     Object.keys(slumFiles).forEach(key => delete slumFiles[key]);  // one slum in memory is enough on small phones
     slumFiles[path] = { mtime, data };
@@ -120,12 +133,19 @@ class MapPickerScreen extends AbstractComponent {
             household: null,         // householdSummary of the single household registered there
             statusMap: {},           // structureKey -> {status, uuids, count}
             filters: [],             // what the filter bar offers for this slum/user (mapData.buildFilterCatalog)
-            table: [],               // each household's raw answers, so filters apply without touching Realm
             activeFilter: null,
             answerByKey: {},         // structureKey -> answer label for the active filter
             answerColors: {},        // answer label -> colour; the legend is rendered from this
             hiddenAnswers: [],       // legend rows unticked for the active filter
             hiddenStatuses: [],      // legend rows unticked in the survey-status view
+            records: [],             // each household's form records, so the custom filters apply without touching Realm
+            customDefinitions: null, // the GIS server's custom_filters block for this slum
+            loadingStage: 'mapReadingSlum',  // which message the loader shows
+            filtersBuilt: false,     // false while state.filters is empty or came from the cache
+            filtersBuilding: false,
+            memberCounts: {},        // answer label -> members matched, for the filters that roll up from members
+            dateWindowId: OVERALL,   // the date window the active filter is read through
+            datePickerOpen: false,
             searchText: '',
         };
         this.webViewRef = React.createRef();
@@ -135,9 +155,13 @@ class MapPickerScreen extends AbstractComponent {
         return 'MapPickerScreen';
     }
 
-    componentDidMount() {
+    // The base class's hook, called from its componentDidMount; overriding that directly warns.
+    onViewDidMount() {
         Perf.mark('map.mounted', {sinceOpen: Date.now() - this.openedAt});
-        this.loadLocalGeoJson();
+        // Not inline: a multi-second block here starves the slide mid-flight and leaves the
+        // OUTGOING screen frozen on screen (AbstractComponent's own note, avni-client#2054).
+        // Released by the base class on unmount, with every other scene-transition listener.
+        this.runAfterSceneTransition(() => this.loadLocalGeoJson());
     }
 
     componentWillUnmount() {
@@ -160,33 +184,50 @@ class MapPickerScreen extends AbstractComponent {
     async reloadIfFileChanged() {
         const mtime = await fileMtime(GisSyncService.slumFilePath(this.state.avniUuid));
         if (mtime !== this.loadedMtime) {
-            this.setState({ loading: true }, () => this.loadLocalGeoJson());
+            this.setState({ loading: true, loadingStage: 'mapReadingSlum' }, () => this.loadLocalGeoJson());
         } else if (this.state.geojson) {
-            this.refreshStatus();
+            this.refreshStatus(this.state.selected);
         } else if (this.state.noStructures) {
             this.showNoStructures(this.state.noStructuresMessage);
         }
     }
 
-    refreshStatus() {
-        const subjects = this.subjectsInCurrentSlum();
-        const statusMap = Perf.time('map.refreshStatus', () => buildStatusMap(subjects));
+    // Coming back from a registration form changes one house, so only that house is re-read.
+    // Walking all 7940 households of a large slum to colour one of them costs seconds.
+    refreshStatus(registeredNumber = null) {
+        const statusMap = registeredNumber
+            ? Perf.time('map.mergeStatus', () => this.statusWithHouse(registeredNumber))
+            : Perf.time('map.refreshStatus', () => buildStatusMap(this.subjectsInCurrentSlum()));
         // Keep the cached page keyed to the new map so render does not rebuild the WebView and lose the view.
         if (this.html) this.html.statusMap = statusMap;
         const selectedEntry = this.state.selected ? statusMap[structureKey(this.state.selected)] || null : null;
         this.setState({ statusMap, selectedEntry, household: this.summarise(selectedEntry) }, () => {
             this.post({ type: 'updateStatus', statusMap });
-            this.refreshFilters(subjects, statusMap);
+            this.refreshFilters();
         });
     }
 
-    // A household registered just now also changes the filter counts and its own answers.
-    async refreshFilters(subjects, statusMap) {
+    statusWithHouse(houseNumber) {
+        const key = structureKey(houseNumber);
+        const here = this.subjectsInCurrentSlum();
+        let merged = _.omit(this.state.statusMap, [key]);
+        _.forEach(here, subject => {
+            if (structureKey(subject.firstName) === key) merged = mergeStatus(merged, subject);
+        });
+        return merged;
+    }
+
+    // A household registered just now changes the filter counts, so the built list is stale. It is
+    // dropped rather than rebuilt: the next dropdown open pays for it, and only if there is one.
+    async refreshFilters() {
         const active = this.state.activeFilter;
-        const catalog = await this.loadFilters(subjects, statusMap);
-        if (!catalog || !active || active === STATUS_FILTER) return;
-        const filter = _.find(catalog.filters, { key: active });
-        if (filter) this.selectFilter(filter);
+        this.setState({ filters: [], filtersBuilt: false, records: [] }, () => {
+            if (!active || active === STATUS_FILTER) return;
+            this.loadFilters().then(catalog => {
+                const filter = catalog && _.find(catalog.filters, { key: active });
+                if (filter) this.selectFilter(filter, this.state.dateWindowId);
+            });
+        });
     }
 
     // House numbers are only unique within a slum, so everything is built from the households of
@@ -195,7 +236,12 @@ class MapPickerScreen extends AbstractComponent {
         const { avniUuid, subjectTypeName } = this.state;
         const criteria = [`voided = false`, `lowestAddressLevel.uuid = "${avniUuid}"`];
         if (subjectTypeName) criteria.push(`subjectType.name = "${subjectTypeName}"`);
-        return this.context.getService(IndividualService).findAllByCriteria(criteria.join(' AND '));
+        const results = this.context.getService(IndividualService).findAllByCriteria(criteria.join(' AND '));
+        // Snapshotted at the source. A live Realm collection is reshaped by whoever writes next, and
+        // this one is held across awaits (a file read, the sweep's chunk yields) while a sync may be
+        // writing: reading it afterwards segfaults inside librealm on the JS thread and the app
+        // disappears, coming back at the login screen. A static view cannot be reshaped.
+        return _.isFunction(_.get(results, 'snapshot')) ? results.snapshot() : results;
     }
 
     // Status map + the filters that make sense here: coded questions of this subject type's
@@ -216,50 +262,185 @@ class MapPickerScreen extends AbstractComponent {
         };
     }
 
-    // The map needs only the status map; the filter list is heavier and fills in once the map is on screen.
+    // What this worker's Avni groups may view, per subject type the preset mentions. General and
+    // programme encounter types are asked for separately: getAllowedViewEncounterTypes drops the
+    // general ones as soon as the user has any programme.
+    accessFor(subjectTypeNames) {
+        const entityService = this.context.getService(EntityService);
+        const programService = this.context.getService(ProgramService);
+        const encounterTypeService = this.context.getService(EncounterTypeService);
+        const access = {};
+        _.forEach(_.uniq(_.compact(subjectTypeNames)), name => {
+            const subjectType = entityService.findByKey('name', name, SubjectType.schema.name);
+            if (!subjectType) return;
+            if (!canViewSubjectType(this.context.getService(PrivilegeService), subjectType)) return;
+            const programs = programService.getAllowedViewPrograms([subjectType]);
+            access[name] = {
+                programs: _.map(programs, 'name'),
+                encounterTypes: _.map(encounterTypeService.getAllowedViewEncounterTypes([subjectType], []), 'name'),
+                programEncounterTypes: _.map(encounterTypeService.getAllowedViewEncounterTypes([subjectType], programs), 'name'),
+            };
+        });
+        return access;
+    }
+
+    // Per-household form records for the custom filters: one indexed query per kind, then a pure
+    // fold. Walking every household's Realm lists instead cost minutes on a 7940-household slum.
+    // One sweep over the slum, serving every filter: each household, enrolment and visit is read
+    // once and everything any filter needs is taken from it then. The answer filters used to walk
+    // the same households all over again, which is what made a large slum take minutes.
+    async sweepRecords(subjects, definitions, concepts, registrationConcepts = []) {
+        const slumUuid = this.state.avniUuid;
+        const conceptService = this.context.getService(ConceptService);
+        const plan = sweepPlan({
+            definitions,
+            concepts,
+            registrationConcepts,
+            occupancyConceptUuid: _.get(definitions, 'occupancy.concept_uuid', null),
+            dateConcepts: dateConceptsByForm(definitions),
+            resolveAnswer: uuid => {
+                const concept = conceptService.getConceptByUUID(uuid);
+                return concept ? concept.name : null;
+            },
+        });
+        const sweptAt = Date.now();
+        const swept = await sweep({
+            services: {
+                encounter: this.context.getService(EncounterService),
+                programEncounter: this.context.getService(ProgramEncounterService),
+                programEnrolment: this.context.getService(ProgramEnrolmentService),
+                groupSubject: this.context.getService(GroupSubjectService),
+            },
+            slumUuid,
+            subjectTypeName: this.state.subjectTypeName,
+            subjects,
+            plan,
+            isCancelled: () => this._isUnmounted || this.state.avniUuid !== slumUuid,
+        });
+        Perf.mark('map.sweep', {ms: Date.now() - sweptAt, subjects: subjects.length,
+            concepts: plan.conceptUuids.size});
+        Perf.mark('map.sweptRows', {visits: swept.visits.length, members: swept.memberLinks.length});
+        return buildRecords({
+            subjects: swept.subjects,
+            visits: swept.visits,
+            memberLinks: swept.memberLinks,
+            definitions,
+        });
+    }
+
+    // The filter list is no longer built here: it walks the slum's encounters, and a worker who
+    // only wants to find a house should never pay for it. renderControls builds it on first open.
     loadSlumData() {
         try {
             const subjects = Perf.time('map.subjects', () => this.subjectsInCurrentSlum());
             const statusMap = Perf.time('map.statusMap', () => buildStatusMap(subjects), {subjects: subjects.length});
-            this.setState({ statusMap, loading: false }, () => setTimeout(() => this.loadFilters(subjects, statusMap), 0));
+            this.setState({ statusMap, loading: false, loadingStage: null },
+                () => setTimeout(() => this.loadFilters(subjects, statusMap, {onlyIfStored: true}), 0));
         } catch (e) {
             General.logError('MapPickerScreen', e);
-            this.setState({ statusMap: {}, filters: [], loading: false });
+            this.setState({ statusMap: {}, filters: [], loading: false, loadingStage: null });
         }
     }
 
-    async loadFilters(subjects, statusMap) {
+    async loadFilters(subjects = null, statusMap = null, {onlyIfStored = false} = {}) {
+        try {
+            return await this.buildFilterList(subjects, statusMap, onlyIfStored);
+        } catch (e) {
+            if (e && e.cancelled) {
+                Perf.mark('map.sweepCancelled');
+            } else {
+                // Without this the dropdown sits on "Preparing filters..." for ever with nothing logged.
+                General.logError('MapPickerScreen', e);
+            }
+            if (!this._isUnmounted) this.setState({filtersBuilding: false, filtersBuilt: false});
+            return null;
+        }
+    }
+
+    async buildFilterList(subjects, statusMap, onlyIfStored = false) {
         const { avniUuid, subjectTypeName } = this.state;
-        // Local edits grow the upload queue and a sync moves the last-loaded time, so either change rebuilds the list.
-        const cacheKey = [avniUuid, subjectTypeName, subjects.length, this.context.getService(EntityQueueService).getTotalQueueCount(),
-            this.context.getService(EntitySyncStatusService).getLastLoaded()].join('|');
+        subjects = subjects || this.subjectsInCurrentSlum();
+        statusMap = statusMap || this.state.statusMap;
+        const published = parseDefinitions(this.state.geojson);
+        const access = published ? this.accessFor(_.map(published.forms, 'subject_type')) : {};
+        const customDefinitions = permittedForms(published, access);
+        if (published) {
+            const everything = this.context.getService(PrivilegeService).hasAllPrivileges();
+            General.logDebug('MapPickerScreen', `custom filters: ${published.forms.length} defined, `
+                + `${_.get(customDefinitions, 'forms.length', 0)} permitted by this user's groups`
+                + ` (hasAllPrivileges=${everything})`);
+            _.forEach(access, (scope, subjectType) => General.logDebug('MapPickerScreen',
+                `access ${subjectType}: programs=[${scope.programs}] encounters=[${scope.encounterTypes}]`
+                + ` programEncounters=[${scope.programEncounterTypes}]`));
+        }
+        // Local edits grow the upload queue and a sync moves the last-loaded time, so either change
+        // rebuilds. The preset version is in the key too: a new definition can arrive without either moving.
+        const cacheKey = filterData.dataKey({
+            avniUuid, subjectTypeName, households: subjects.length,
+            queueCount: this.context.getService(EntityQueueService).getTotalQueueCount(),
+            lastLoaded: this.context.getService(EntitySyncStatusService).getLastLoaded(),
+            preset: _.get(customDefinitions, 'preset'),
+        });
         if (filterCatalogs[cacheKey]) {
-            this.setState(filterCatalogs[cacheKey]);
+            this.setState({...filterCatalogs[cacheKey], filtersBuilt: true, filtersBuilding: false});
             return filterCatalogs[cacheKey];
         }
         try {
             const t0 = Date.now();
+            const stored = await filterData.read(avniUuid, cacheKey);
+            if (stored) Perf.mark('map.filterDataReused', {records: stored.length});
+            // Opening the map only rebuilds from a file that is already there; sweeping the slum
+            // waits until the worker actually asks for the filters.
+            if (!stored && onlyIfStored) return null;
             const subjectType = subjectTypeName
                 ? this.context.getService(EntityService).findByKey('name', subjectTypeName, SubjectType.schema.name)
                 : null;
             const canViewAnswers = subjectType ? canViewSubjectType(this.context.getService(PrivilegeService), subjectType) : false;
             const forms = subjectType ? this.viewableForms(subjectType) : { registration: null, others: [] };
+            const concepts = chosenConcepts(codedConceptsOnForms([forms.registration, ...forms.others]),
+                _.get(this.state.geojson, 'map_filters', []));
             const registrationConcepts = codedConceptsOnForms([forms.registration]);
-            const catalog = await buildFilterCatalog({
-                concepts: codedConceptsOnForms([forms.registration, ...forms.others]),
-                registrationConcepts,
-                subjects,
+            const onlyOnRegistration = _.every(concepts,
+                concept => _.some(registrationConcepts, {uuid: concept.uuid}));
+            Perf.mark('map.filterInputs', {concepts: concepts.length, onlyOnRegistration,
+                customForms: _.get(customDefinitions, 'forms.length', 0), subjects: subjects.length});
+            const sweptAt = Date.now();
+            const records = stored || (canViewAnswers
+                ? await this.sweepRecords(subjects, customDefinitions, concepts, registrationConcepts)
+                : []);
+            const sweepMs = Date.now() - sweptAt;
+            const catalogAt = Date.now();
+            const catalog = buildFilterCatalog({
+                concepts,
                 statusMap,
                 canViewAnswers,
-                mapFilters: _.get(this.state.geojson, 'map_filters', []),
+                customDefinitions,
+                records,
             });
-            Perf.mark('map.filterCatalog', {ms: Date.now() - t0, filters: catalog.filters.length});
+            Perf.mark('map.filterCatalog', {ms: Date.now() - t0, filters: catalog.filters.length,
+                records: catalog.records.length, sweepMs, foldMs: Date.now() - catalogAt});
+            catalog.customDefinitions = customDefinitions;
             filterCatalogs[cacheKey] = catalog;
-            if (this.state.avniUuid === avniUuid) this.setState(catalog);
+            if (this.state.avniUuid === avniUuid) {
+                this.setState({...catalog, filtersBuilt: true, filtersBuilding: false});
+            }
+            // Written down so every later open rebuilds the whole list from it in memory, with
+            // every filter usable at once, instead of sweeping the slum again.
+            if (!stored && canViewAnswers) filterData.write(avniUuid, cacheKey, records);
             return catalog;
         } catch (e) {
             General.logError('MapPickerScreen', e);
+            this.setState({filtersBuilding: false});
         }
+    }
+
+    // The list is built the first time the worker opens the dropdown, never on the way in.
+    // Sweeping takes a while on a large slum, so the dropdown is closed and the overlay says what
+    // is happening. A list the worker can tap but nothing responds to is worse than an honest wait.
+    buildFiltersOnDemand() {
+        if (this.state.filtersBuilt || this.state.filtersBuilding) return;
+        this.setState({filtersBuilding: true, filterOpen: false},
+            () => setTimeout(() => this.loadFilters(), 0));
     }
 
     switchSlum(slum) {
@@ -281,30 +462,42 @@ class MapPickerScreen extends AbstractComponent {
             searchText: '',
             statusMap: {},
             filters: [],
-            table: [],
             hiddenStatuses: [],
             activeFilter: null,
             answerByKey: {},
             answerColors: {},
+            records: [],
+            customDefinitions: null,
+            memberCounts: {},
+            dateWindowId: OVERALL,
+            loadingStage: 'mapReadingSlum',
+            filtersBuilt: false,
+            filtersBuilding: false,
         }, () => this.loadLocalGeoJson());
     }
 
-    selectFilter(filter) {
+    async selectFilter(filter, dateWindowId) {
         if (!filter) {
             this.pushFilter(null, {}, {});
             return;
         }
-        this.setState({ filterLoading: true, activeFilter: filter.key });
+
+        // Each custom filter opens on its own window - this financial year for a project's
+        // progress, everything ever for which survey is still missing - until the worker picks one.
+        const windowId = dateWindowId || filter.defaultWindow || OVERALL;
+        this.setState({ filterLoading: true, activeFilter: filter.key, dateWindowId: windowId });
         // Let the loading overlay paint before walking every household.
         setTimeout(() => {
             try {
-                const { answerByKey, answerColors } = Perf.time('map.applyFilter', () => applyFilter(filter, {
-                    table: this.state.table,
+                const { answerByKey, answerColors, memberCounts } = Perf.time('map.applyFilter', () => applyFilter(filter, {
                     conceptService: this.context.getService(ConceptService),
                     statusMap: this.state.statusMap,
                     filterStyles: _.get(this.state.geojson, 'filters', []),
+                    records: this.state.records,
+                    customDefinitions: this.state.customDefinitions,
+                    window: resolveWindow(windowId, _.get(this.state.customDefinitions, 'datePresets', [])),
                 }));
-                this.pushFilter(filter.key, answerByKey, answerColors);
+                this.pushFilter(filter.key, answerByKey, answerColors, [], memberCounts);
             } catch (e) {
                 General.logError('MapPickerScreen', e);
                 this.pushFilter(null, {}, {});
@@ -312,8 +505,17 @@ class MapPickerScreen extends AbstractComponent {
         }, 50);
     }
 
-    pushFilter(activeFilter, answerByKey, answerColors, hiddenAnswers = []) {
-        this.setState({ activeFilter, answerByKey, answerColors, hiddenAnswers, filterLoading: false }, () => {
+    selectDateWindow(dateWindowId) {
+        const filter = _.find(this.state.filters, { key: this.state.activeFilter });
+        if (filter) this.selectFilter(filter, dateWindowId);
+    }
+
+    activeFilterEntry() {
+        return _.find(this.state.filters, { key: this.state.activeFilter });
+    }
+
+    pushFilter(activeFilter, answerByKey, answerColors, hiddenAnswers = [], memberCounts = {}) {
+        this.setState({ activeFilter, answerByKey, answerColors, hiddenAnswers, memberCounts: memberCounts || {}, filterLoading: false }, () => {
             this.post({ type: 'updateFilter', answerByKey, answerColors, hiddenAnswers });
         });
     }
@@ -345,12 +547,15 @@ class MapPickerScreen extends AbstractComponent {
                 return;
             }
             const data = await readSlumFile(path, mtime);
-            const center = hasStructures(data) ? mapCenter(data) : null;
-            if (!center) {
+            if (!data.center) {
                 this.showNoStructures(`The latest sync brought no structures for ${this.state.slumName}.`);
                 return;
             }
-            this.setState({ geojson: data, center, notice: null, noStructures: false }, () => this.loadSlumData());
+            // Committed before the households are read so the loader can say what it is doing; the
+            // setTimeout lets that message paint before the next blocking stage starts.
+            this.setState({ geojson: data, center: data.center, notice: null, noStructures: false,
+                loadingStage: 'mapColouringHouses' },
+                () => setTimeout(() => this.loadSlumData(), 0));
         } catch (e) {
             alert('Error loading map: ' + e.message);
             this.setState({ loading: false });
@@ -425,23 +630,13 @@ class MapPickerScreen extends AbstractComponent {
         this.post({ type: 'searchStructure', key });
     }
 
-    // Rebuilt only when the slum file changes; render and validation both read it many times.
+    // Precomputed when the slum file was summarised; render and validation both read it many times.
     structureNumbers() {
-        if (this._numbersFor !== this.state.geojson) {
-            this._numbersFor = this.state.geojson;
-            this._numbers = _(_.get(this.state.geojson, 'features', []))
-                .map(feature => String(_.get(feature, 'properties.s', '')).trim())
-                .uniqBy(structureKey)
-                .sortBy(number => _.padStart(structureKey(number), 12, '0'))
-                .value();
-            this._keys = this._numbers.map(structureKey);
-        }
-        return this._numbers;
+        return _.get(this.state.geojson, 'numbers', []);
     }
 
     structureKeyList() {
-        this.structureNumbers();
-        return this._keys;
+        return _.get(this.state.geojson, 'keys', []);
     }
 
     searchSuggestions() {
@@ -934,10 +1129,15 @@ if (window.L) {
     }
 
     renderControls() {
-        const { slums, avniUuid, slumPickerOpen, filters, activeFilter, filterOpen, noStructures } = this.state;
+        const { slums, avniUuid, slumPickerOpen, filters, activeFilter, filterOpen, noStructures,
+            customDefinitions, dateWindowId, datePickerOpen } = this.state;
+        const dateFilter = this.activeFilterEntry();
+        const datesApply = !noStructures && dateFilter && dateFilter.hasDates && !_.isEmpty(_.get(customDefinitions, 'datePresets'));
         if (noStructures && slums.length <= 1) return null;
         const extras = noStructures ? 0 : this.extrasNotOnMap().length;
-        const filterItems = [{ label: 'Survey status', value: STATUS_FILTER }, ...filters.map(f => ({ label: `${f.label} (${f.count})`, value: f.key }))];
+        const { filtersBuilt } = this.state;
+        const filterItems = [{ label: 'Survey status', value: STATUS_FILTER },
+            ...filters.map(f => ({ label: `${f.label} (${f.count})`, value: f.key }))];
         const dropdown = (props) => (
             <DropDownPicker
                 listMode="MODAL" modalProps={{ animationType: 'fade' }} modalContentContainerStyle={styles.dropdownModal}
@@ -962,9 +1162,28 @@ if (window.L) {
                     <View style={styles.control}>
                         {dropdown({
                             items: filterItems, value: activeFilter || STATUS_FILTER, open: filterOpen, searchable: true,
-                            setOpen: open => this.setState({ filterOpen: open, slumPickerOpen: false }),
+                            setOpen: open => {
+                                // Nothing worth opening until the list exists: tapping prepares it
+                                // behind the overlay rather than showing a dropdown with one dead row.
+                                if (open && !filtersBuilt) {
+                                    this.buildFiltersOnDemand();
+                                    return;
+                                }
+                                this.setState({ filterOpen: open, slumPickerOpen: false });
+                            },
                             onSelectItem: item => this.selectFilter(_.find(filters, { key: item.value }) || null),
                             modalTitle: 'Colour houses by', searchPlaceholder: 'Search filter',
+                        })}
+                    </View>
+                )}
+                {datesApply && (
+                    <View style={styles.control}>
+                        {dropdown({
+                            items: windowChoices(customDefinitions.datePresets).map(({ id, label }) => ({ label, value: id })),
+                            value: dateWindowId, open: datePickerOpen,
+                            setOpen: open => this.setState({ datePickerOpen: open, filterOpen: false, slumPickerOpen: false }),
+                            onSelectItem: item => this.selectDateWindow(item.value),
+                            modalTitle: 'Dates', searchable: false,
                         })}
                     </View>
                 )}
@@ -986,13 +1205,13 @@ if (window.L) {
     // one count per category. Rebuilt only when the map, the filter or what is registered changes:
     // counting walks every structure, and render does not.
     legendRows() {
-        const { activeFilter, answerColors, answerByKey, statusMap, geojson } = this.state;
-        const signature = [activeFilter, answerColors, answerByKey, statusMap, geojson];
+        const { activeFilter, answerColors, answerByKey, statusMap, geojson, memberCounts } = this.state;
+        const signature = [activeFilter, answerColors, answerByKey, statusMap, geojson, memberCounts];
         if (!this._legendFor || _.some(signature, (value, i) => this._legendFor[i] !== value)) {
             this._legendFor = signature;
             const keysOnMap = this.structureKeyList();
             this._legendRows = activeFilter
-                ? answerLegend(answerColors, answerCounts(answerByKey, statusMap, keysOnMap))
+                ? answerLegend(answerColors, answerCounts(answerByKey, statusMap, keysOnMap), memberCounts)
                 : statusLegend({ counts: statusCounts(statusMap, keysOnMap) });
         }
         return this._legendRows;
@@ -1030,7 +1249,7 @@ if (window.L) {
                                         {toggles && !hidden && <AvniIcon name="check" type="MaterialIcons" style={styles.swatchTick} />}
                                     </View>
                                     <Text style={[styles.legendText, hidden && styles.legendTextHidden]}>
-                                        {row.label}{_.isNumber(row.count) ? ` (${row.count})` : ''}
+                                        {row.label}{_.isNumber(row.count) ? ` (${legendCountText(row)})` : ''}
                                     </Text>
                                 </TouchableOpacity>
                             );
@@ -1103,11 +1322,11 @@ if (window.L) {
         const { loading, filterLoading, geojson, center, searchText, slumName, notice, noStructures } = this.state;
 
         if (loading) {
+            // A header and a working back arrow: a worker who opened the wrong slum should not have
+            // to wait out the load to leave it.
             return (
-                <View style={styles.centered}>
-                    <ActivityIndicator size="large" color={Colors.AccentColor} />
-                    <Text style={styles.loadingText}>Loading map...</Text>
-                </View>
+                <FullScreenLoader title={slumName} onBack={() => this.goBack()}
+                    message={this.I18n.t(this.state.loadingStage || 'mapReadingSlum')}/>
             );
         }
 
@@ -1180,11 +1399,13 @@ if (window.L) {
                             originWhitelist={['*']}
                         />
                     )}
-                    {filterLoading && (
+                    {(filterLoading || this.state.filtersBuilding) && (
                         <View style={styles.filterLoadingOverlay}>
                             <View style={styles.filterLoadingBox}>
                                 <ActivityIndicator size="large" color={Colors.AccentColor} />
-                                <Text style={styles.filterLoadingText}>Applying filter...</Text>
+                                <Text style={styles.filterLoadingText}>
+                                    {this.I18n.t(this.state.filtersBuilding ? 'mapPreparingFilters' : 'mapApplyingFilter')}
+                                </Text>
                             </View>
                         </View>
                     )}
@@ -1199,8 +1420,6 @@ if (window.L) {
 
 const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: Colors.cardBackgroundColor },
-    centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-    loadingText: { marginTop: 12, fontSize: 16, color: Colors.DetailsTextColor },
     notice: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFF8E1', paddingHorizontal: 16, paddingVertical: 10, gap: 8 },
     noticeText: { flex: 1, fontSize: 13, color: Colors.DefaultPrimaryColor },
     noticeClose: { fontSize: 18, color: Colors.SecondaryText },

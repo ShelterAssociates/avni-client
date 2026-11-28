@@ -71,10 +71,14 @@ export function orderAnswerLabels(discoveredLabels, conceptAnswerNames = []) {
 
 // A category nothing is drawn in is left out: an empty row is a line of legend the map pays for
 // and the worker cannot act on. A row counts are not supplied for is always kept.
-function withCount(row, counts) {
+// subCounts carry a second figure for the filters that roll up from members, where the houses
+// coloured and the people counted are different numbers.
+function withCount(row, counts, subCounts = {}) {
     const count = counts[row.key];
     if (!_.isNumber(count)) return row;
-    return count > 0 ? {...row, count} : null;
+    if (count === 0) return null;
+    const subCount = subCounts[row.key];
+    return _.isNumber(subCount) ? {...row, count, subCount} : {...row, count};
 }
 
 export function statusLegend({includeDuplicate = true, counts = {}} = {}) {
@@ -86,12 +90,20 @@ export function statusLegend({includeDuplicate = true, counts = {}} = {}) {
 // Legend for an active filter, derived from the exact colour map the map is
 // using — there is no separate legend list to fall out of date. The two greys are listed with it
 // so every colour on screen has a row: a household that did not answer, and an empty structure.
-export function answerLegend(answerColors, counts = {}) {
+export function answerLegend(answerColors, counts = {}, subCounts = {}) {
     const answers = _.map(answerColors, (color, label) => ({key: label, label, color}));
     const greys = ["noData", "filteredOut"].map(key => ({key, label: STATUS_COLORS[key].label, color: STATUS_COLORS[key].fill}));
     // filteredOut is only meaningful once counted; without counts the legend keeps its old shape.
     const rows = _.concat(answers, _.isEmpty(counts) ? [greys[0]] : greys);
-    return _.compact(rows.map(row => withCount(row, counts)));
+    return _.compact(rows.map(row => withCount(row, counts, subCounts)));
+}
+
+// "4" for an ordinary row, "4 houses · 7 members" for one that rolled up from members.
+export function legendCountText(row) {
+    if (!_.isNumber(row.count)) return "";
+    if (!_.isNumber(row.subCount)) return String(row.count);
+    const houses = `${row.count} ${row.count === 1 ? "house" : "houses"}`;
+    return `${houses} · ${row.subCount} ${row.subCount === 1 ? "member" : "members"}`;
 }
 
 // Label used by the built-in duplicate-registration filter.

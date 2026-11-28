@@ -2,11 +2,13 @@ import _ from "lodash";
 import {assert} from "chai";
 import {Concept} from "avni-models";
 import {
-    DUPLICATES_FILTER_KEY, STATUS, answerTable, applyConceptFilter, applyDuplicateFilter, applyFilter, buildFilterCatalog,
-    buildStatusMap, canViewSubjectType, codedConceptsOnForm, codedConceptsOnForms, duplicateCount,
-    statusCounts, answerCounts,
+    DUPLICATES_FILTER_KEY, STATUS, applyConceptFilter, applyDuplicateFilter, applyFilter, buildFilterCatalog,
+    buildStatusMap, canViewSubjectType, chosenConcepts, codedConceptsOnForm, codedConceptsOnForms, duplicateCount,
+    statusCounts, answerCounts, mergeStatus,
 } from "../../src/gis/mapData";
 import {ANSWER_PALETTE} from "../../src/gis/colorCoding";
+import {KIND, parseDefinitions} from "../../src/gis/customFilters";
+import {FILLED, NOT_FILLED} from "../../src/gis/customFilterLabels";
 
 const YES = "yes-uuid", NO = "no-uuid";
 const TOILET = {uuid: "toilet-uuid", name: "Do you have a toilet at home?", datatype: Concept.dataType.Coded,
@@ -31,6 +33,18 @@ const subjects = [
     subject("d", "0003"),                             // no answers
 ];
 
+// What one sweep leaves behind per household; every filter family now reads these.
+function record(key, answers = {}, extra = {}) {
+    return {key, uuid: "hh-" + key, occupancy: null, forms: {}, members: [], answers, ...extra};
+}
+
+const records = [
+    record("1", {[TOILET.uuid]: NO}),
+    record("2", {[TOILET.uuid]: YES}),
+    record("2", {[TOILET.uuid]: YES}),   // second household on the same house number
+    record("3"),                          // no answers
+];
+
 describe("buildStatusMap", () => {
     it("marks a house registered once as registered and twice as duplicate", () => {
         const statusMap = buildStatusMap(subjects);
@@ -47,35 +61,48 @@ describe("buildStatusMap", () => {
 describe("buildFilterCatalog", () => {
     const statusMap = buildStatusMap(subjects);
 
-    it("offers a filter per coded question that has data in this slum, plus duplicates, in form order", async () => {
-        const {filters} = await buildFilterCatalog({concepts: [OCCUPANCY, TOILET], subjects, conceptService, statusMap});
+    it("offers a filter per coded question that has data in this slum, plus duplicates, in form order", () => {
+        const {filters} = buildFilterCatalog({concepts: [OCCUPANCY, TOILET], records, conceptService, statusMap});
         assert.deepEqual(filters.map(f => f.key), [DUPLICATES_FILTER_KEY, TOILET.uuid]);
         assert.equal(filters[1].count, 3);
         assert.equal(filters[0].count, 1);
     });
 
-    it("puts the concepts chosen on the GIS server first and still offers the rest", async () => {
-        const withOccupancy = [...subjects, subject("z", "0009", {[OCCUPANCY.uuid]: YES})];
-        const mapFilters = [{concept_uuid: OCCUPANCY.uuid, concept_name: OCCUPANCY.name}];
-        const {filters} = await buildFilterCatalog({concepts: [TOILET, OCCUPANCY], subjects: withOccupancy, conceptService, statusMap, mapFilters});
-        assert.deepEqual(filters.filter(f => f.kind === "concept").map(f => f.key), [OCCUPANCY.uuid, TOILET.uuid]);
-    });
-
-    it("matches a chosen concept by name when the server has no uuid for it", async () => {
-        const {filters} = await buildFilterCatalog({concepts: [OCCUPANCY, TOILET], subjects, conceptService, statusMap,
-            mapFilters: [{concept_uuid: "", concept_name: " do you have a toilet at home? "}]});
-        assert.deepEqual(filters.filter(f => f.kind === "concept").map(f => f.key), [TOILET.uuid]);
-    });
-
-    it("has no duplicates filter when there are none", async () => {
-        const one = [subjects[0]];
-        const {filters} = await buildFilterCatalog({concepts: [TOILET], subjects: one, conceptService, statusMap: buildStatusMap(one)});
+    it("has no duplicates filter when there are none", () => {
+        const {filters} = buildFilterCatalog({concepts: [TOILET], records: [records[0]], conceptService,
+            statusMap: buildStatusMap([subjects[0]])});
         assert.deepEqual(filters.map(f => f.key), [TOILET.uuid]);
     });
 
-    it("hides answer filters from users whose groups may not view the subject type", async () => {
-        const {filters} = await buildFilterCatalog({concepts: [TOILET], subjects, conceptService, statusMap, canViewAnswers: false});
+    it("hides answer filters from users whose groups may not view the subject type", () => {
+        const {filters} = buildFilterCatalog({concepts: [TOILET], records, conceptService, statusMap,
+            canViewAnswers: false});
         assert.deepEqual(filters.map(f => f.key), [DUPLICATES_FILTER_KEY]);
+    });
+
+    it("touches no Realm: it only counts what the sweep already gathered", () => {
+        const {filters} = buildFilterCatalog({concepts: [TOILET], records: [], conceptService, statusMap: {}});
+        assert.deepEqual(filters, []);
+    });
+});
+
+// Which concepts are offered, and therefore which observations the sweep has to read at all.
+describe("chosenConcepts", () => {
+    it("offers only what the admin ticked, in that order", () => {
+        const chosen = chosenConcepts([TOILET, OCCUPANCY],
+            [{concept_uuid: OCCUPANCY.uuid, concept_name: OCCUPANCY.name}]);
+        assert.deepEqual(chosen.map(c => c.uuid), [OCCUPANCY.uuid],
+            "a question nobody ticked is neither offered nor read by the sweep");
+    });
+
+    it("matches a chosen concept by name when the server has no uuid for it", () => {
+        const chosen = chosenConcepts([OCCUPANCY, TOILET],
+            [{concept_uuid: "", concept_name: " do you have a toilet at home? "}]);
+        assert.equal(chosen[0].uuid, TOILET.uuid);
+    });
+
+    it("offers every concept when the server has chosen none", () => {
+        assert.deepEqual(chosenConcepts([TOILET, OCCUPANCY], []).map(c => c.uuid), [TOILET.uuid, OCCUPANCY.uuid]);
     });
 });
 
@@ -102,31 +129,6 @@ describe("codedConceptsOnForm", () => {
     });
 });
 
-describe("answers given in visits", () => {
-    const VISIT_Q = {uuid: "visit-uuid", name: "Toilet in use?", datatype: Concept.dataType.Coded, answers: []};
-    const visited = {...subject("v", "0007"), encounters: [{voided: false, encounterDateTime: new Date("2026-02-01"),
-        observations: [{concept: VISIT_Q, getValueWrapper: () => ({getValue: () => YES})}]}]};
-
-    it("count towards the filter catalogue and colour the structure", async () => {
-        const all = [...subjects, visited];
-        const {filters} = await buildFilterCatalog({concepts: [VISIT_Q], subjects: all, conceptService, statusMap: buildStatusMap(all)});
-        assert.deepEqual(filters.filter(f => f.kind === "concept").map(f => [f.key, f.count]), [[VISIT_Q.uuid, 1]]);
-        assert.deepEqual(applyConceptFilter({table: await answerTable(all, [VISIT_Q]), concept: VISIT_Q, conceptService}).answerByKey, {"7": "Yes"});
-    });
-});
-
-describe("answerTable", () => {
-    it("holds each household's raw answers per concept, read in chunks, yielding between them", async () => {
-        const all = [...subjects, subject("z", "0009", {[OCCUPANCY.uuid]: YES})];
-        let ticks = 0;
-        const table = await answerTable(all, [TOILET, OCCUPANCY], {chunk: 2, yieldFn: () => { ticks++; return Promise.resolve(); }});
-        assert.equal(table.length, all.length);
-        assert.deepEqual(table[0], {key: "1", values: {[TOILET.uuid]: NO}});
-        assert.deepEqual(_.last(table).values, {[OCCUPANCY.uuid]: YES});
-        assert.equal(ticks, Math.ceil(all.length / 2) - 1);
-    });
-});
-
 describe("codedConceptsOnForms", () => {
     const form = (...concepts) => ({getFormElementsOfType: () => concepts.map(concept => ({concept}))});
     it("unions the coded concepts of every form, keeping each concept once in first-seen order", () => {
@@ -136,22 +138,26 @@ describe("codedConceptsOnForms", () => {
 });
 
 describe("applyConceptFilter", () => {
-    it("maps each structure to its answer and colours answers in concept order", async () => {
-        const table = await answerTable(subjects, [TOILET]);
-        const {answerByKey, answerColors} = applyConceptFilter({table, concept: TOILET, conceptService});
+    it("maps each structure to its answer and colours answers in concept order", () => {
+        const {answerByKey, answerColors} = applyConceptFilter({records, concept: TOILET, conceptService});
         assert.deepEqual(answerByKey, {"1": "No", "2": "Yes"});
         assert.deepEqual(answerColors, {Yes: ANSWER_PALETTE[0], No: ANSWER_PALETTE[1]});
     });
 
-    it("leaves structures without an answer out of the map", async () => {
-        const {answerByKey} = applyConceptFilter({table: await answerTable(subjects, [TOILET]), concept: TOILET, conceptService});
-        assert.notProperty(answerByKey, "3");
+    it("leaves structures without an answer out of the map", () => {
+        assert.notProperty(applyConceptFilter({records, concept: TOILET, conceptService}).answerByKey, "3");
     });
 
-    it("colours answers the GIS server has a filter for in the website's colour", async () => {
+    it("gives a house with several households the first one's answer", () => {
+        const twice = [record("5", {[TOILET.uuid]: YES}), record("5", {[TOILET.uuid]: NO})];
+        assert.deepEqual(applyConceptFilter({records: twice, concept: TOILET, conceptService}).answerByKey,
+            {"5": "Yes"});
+    });
+
+    it("colours answers the GIS server has a filter for in the website's colour", () => {
         const filterStyles = [{name: "Has toilet", concepts: [TOILET.name], answers: ["yes"], polycolor: "#00AA00", linecolor: null}];
-        const table = await answerTable(subjects, [TOILET]);
-        const {answerColors} = applyFilter({kind: "concept", concept: TOILET}, {table, conceptService, statusMap: {}, filterStyles});
+        const {answerColors} = applyFilter({kind: "concept", concept: TOILET},
+            {records, conceptService, statusMap: {}, filterStyles});
         assert.deepEqual(answerColors, {Yes: "#00AA00", No: ANSWER_PALETTE[0]});
     });
 });
@@ -164,11 +170,12 @@ describe("applyDuplicateFilter", () => {
         assert.deepEqual(_.keys(answerColors), ["2 registrations", "3 registrations"]);
     });
 
-    it("dispatches by filter kind", async () => {
+    it("dispatches by filter kind", () => {
         const statusMap = buildStatusMap(subjects);
-        const table = await answerTable(subjects, [TOILET]);
-        assert.deepEqual(applyFilter({kind: "duplicates"}, {table, conceptService, statusMap}).answerByKey, {"2": "2 registrations"});
-        assert.deepEqual(applyFilter({kind: "concept", concept: TOILET}, {table, conceptService, statusMap}).answerByKey, {"1": "No", "2": "Yes"});
+        assert.deepEqual(applyFilter({kind: "duplicates"}, {records, conceptService, statusMap}).answerByKey,
+            {"2": "2 registrations"});
+        assert.deepEqual(applyFilter({kind: "concept", concept: TOILET}, {records, conceptService, statusMap}).answerByKey,
+            {"1": "No", "2": "Yes"});
     });
 });
 
@@ -204,5 +211,60 @@ describe("answerCounts", () => {
 
     it("does not count an answer belonging to a household off the map", () => {
         assert.equal(answerCounts(answerByKey, statusMap, ["1", "2", "3"]).Yes, 2);
+    });
+});
+
+// The custom filters are evaluated against the form records the screen builds from Realm, so
+// buildFilterCatalog is handed them rather than building them itself.
+describe("buildFilterCatalog with custom filters", () => {
+    const WATER = "enc:Household:Water";
+    const customDefinitions = parseDefinitions({custom_filters: {
+        forms: [{id: WATER, label: "Water encounter", kind: "enc", subject_type: "Household", program: "",
+                 encounter_type: "Water", required: true, rollup: "household",
+                 default_window: "overall", colors: {filled: "#1F8A4C", absent: "#C0392B"}}],
+        completeness: {label: "Required forms", default_window: "overall"},
+        date_presets: [],
+    }});
+
+    const statusMap = buildStatusMap(subjects);
+    // One sweep gathered both families: the answers and the form entry sit on the same record.
+    const swept = [
+        record("1", {[TOILET.uuid]: NO},
+            {forms: {[WATER]: {filled: true, date: Date.now(), filledBy: "asha.k", count: 1, dates: {}}}}),
+        record("3", {}, {forms: {}}),
+    ];
+
+    it("offers them alongside the concept filters, off the same records", () => {
+        const {filters} = buildFilterCatalog({concepts: [TOILET], records: swept, conceptService, statusMap,
+            customDefinitions});
+        assert.include(filters.map(f => f.key), `${KIND.completion}:${WATER}`);
+        assert.include(filters.map(f => f.key), TOILET.uuid);
+    });
+
+    it("lists what work is outstanding before what households answered", () => {
+        const {filters} = buildFilterCatalog({concepts: [TOILET], records: swept, conceptService, statusMap,
+            customDefinitions});
+        const kinds = filters.map(f => f.kind);
+        assert.isBelow(kinds.indexOf(KIND.completion), kinds.indexOf("concept"),
+            "a completion filter must come before the first concept filter");
+    });
+
+    it("applies one through applyFilter", () => {
+        const {filters} = buildFilterCatalog({concepts: [TOILET], records: swept, conceptService, statusMap,
+            customDefinitions});
+        const filter = _.find(filters, {key: `${KIND.completion}:${WATER}`});
+        const {answerByKey} = applyFilter(filter, {records: swept, customDefinitions, window: null, conceptService, statusMap});
+        assert.deepEqual(answerByKey, {"1": FILLED, "3": NOT_FILLED});
+    });
+
+    it("offers none of them to a user who may not view the subject type", () => {
+        const {filters} = buildFilterCatalog({concepts: [TOILET], records: swept, conceptService, statusMap,
+            customDefinitions, canViewAnswers: false});
+        assert.deepEqual(filters.filter(f => f.kind !== "duplicates"), []);
+    });
+
+    it("behaves exactly as before for a payload with no custom filters", () => {
+        const before = buildFilterCatalog({concepts: [TOILET], records, conceptService, statusMap});
+        assert.deepEqual(before.filters.map(f => f.key), [DUPLICATES_FILTER_KEY, TOILET.uuid]);
     });
 });

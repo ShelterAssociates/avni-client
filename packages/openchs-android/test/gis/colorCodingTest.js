@@ -2,6 +2,7 @@ import _ from "lodash";
 import {assert} from "chai";
 import {
     ANSWER_PALETTE, DUPLICATE_STRIPES, STATUS_COLORS, assignAnswerColors, orderAnswerLabels, statusLegend, answerLegend, duplicateLabel,
+    legendCountText,
 } from "../../src/gis/colorCoding";
 
 describe("assignAnswerColors", () => {
@@ -121,5 +122,35 @@ describe("legends", () => {
 
     it("duplicate labels read as counts", () => {
         assert.equal(duplicateLabel(2), "2 registrations");
+    });
+});
+
+describe("answerLegend member counts", () => {
+    it("carries the members matched alongside the houses coloured", () => {
+        const rows = answerLegend({Filled: "#1F8A4C"}, {Filled: 4, noData: 1, filteredOut: 0}, {Filled: 7});
+        const filled = _.find(rows, {key: "Filled"});
+        assert.equal(filled.count, 4);
+        assert.equal(filled.subCount, 7);
+        assert.isUndefined(_.find(rows, {key: "noData"}).subCount);
+    });
+
+    it("leaves the rows alone when no member counts are given", () => {
+        const rows = answerLegend({Filled: "#1F8A4C"}, {Filled: 4});
+        assert.isUndefined(_.find(rows, {key: "Filled"}).subCount);
+    });
+});
+
+describe("legendCountText", () => {
+    it("is just the number for an ordinary row", () => {
+        assert.equal(legendCountText({count: 4}), "4");
+    });
+
+    it("names both figures for a member roll-up, singular where it should be", () => {
+        assert.equal(legendCountText({count: 4, subCount: 7}), "4 houses · 7 members");
+        assert.equal(legendCountText({count: 1, subCount: 1}), "1 house · 1 member");
+    });
+
+    it("is empty for a row that was never counted", () => {
+        assert.equal(legendCountText({}), "");
     });
 });
