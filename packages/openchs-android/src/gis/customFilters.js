@@ -7,9 +7,11 @@
 // {answerByKey, answerColors}, plus memberCounts for the filters that roll up from members.
 import _ from "lodash";
 import {assignAnswerColors} from "./colorCoding";
-import {anchorTime, FILLED, NOT_FILLED} from "./customFilterLabels";
-import {defaultWindowId, inWindow, resolveWindow} from "./dateWindow";
+import {FILLED, NOT_FILLED} from "./customFilterLabels";
+import {defaultWindowId, resolveWindow} from "./dateWindow";
 import {applyFollowUpFilter} from "./followUps";
+import {entriesFor, filledEntries, firstPerKey, reachedStage, splitStages} from "./formEntries";
+import {applyRuleFilter, parseRuleFilters, usableRuleFilters} from "./ruleFilters";
 
 export const KIND = {
     completion: "completion",
@@ -19,6 +21,7 @@ export const KIND = {
     filledBy: "filledBy",
     anomaly: "anomaly",
     followUp: "followUp",
+    rule: "rule",
 };
 
 export const UNEXPECTED_LABEL = "Nothing recorded";
@@ -36,6 +39,10 @@ export function parseDefinitions(geojson) {
         filledBy: _.get(block, "filled_by.enabled", false) === true,
         occupancy: block.occupancy || null,
         followUps: _.filter(block.follow_ups, rule => rule.id && rule.form_id && rule.concept_uuid),
+        // The filters an admin wrote as conditions, and the order of the whole list; both absent
+        // from an older server, which leaves the list exactly as it was.
+        ruleFilters: parseRuleFilters(block.rule_filters),
+        menu: _.isArray(block.menu) ? block.menu : null,
     };
 }
 
@@ -77,12 +84,19 @@ export function relevantForms(definitions, {subjectTypeName, memberSubjectTypeNa
 
 function withForms(definitions, forms) {
     const ids = new Set(_.map(forms, "id"));
+    const stages = _.filter(definitions.stages, stage => ids.has(stage.form_id));
+    const followUps = _.filter(definitions.followUps, rule => ids.has(rule.form_id));
     return {
         ...definitions,
         forms,
-        stages: _.filter(definitions.stages, stage => ids.has(stage.form_id)),
+        stages,
         pairs: _.filter(definitions.pairs, pair => ids.has(pair.pre_form_id) && ids.has(pair.post_form_id)),
-        followUps: _.filter(definitions.followUps, rule => ids.has(rule.form_id)),
+        followUps,
+        // A custom filter is only offered whole: one form the worker may not see and it is gone,
+        // rather than shown with part of its rule quietly never matching.
+        ruleFilters: usableRuleFilters(definitions.ruleFilters, {
+            formIds: ids, stageFormIds: new Set(_.map(stages, "form_id")), followUpIds: new Set(_.map(followUps, "id")),
+        }),
         completeness: _.some(forms, "required") ? definitions.completeness : null,
     };
 }
@@ -104,28 +118,6 @@ export function distinctLabels(forms) {
 
 function everFilled(records, definition) {
     return _.some(records, record => _.some(entriesFor(record, definition), "filled"));
-}
-
-function entriesFor(record, definition) {
-    if (definition.rollup === "member") {
-        return _.compact(_.map(record.members, member => member.forms[definition.id]));
-    }
-    return _.compact([record.forms[definition.id]]);
-}
-
-function filledEntries(record, definition, window) {
-    return _.filter(entriesFor(record, definition),
-        entry => entry.filled && inWindow(anchorTime(entry, definition), window));
-}
-
-function firstPerKey(records, label) {
-    const answerByKey = {};
-    _.forEach(records, record => {
-        if (!record.key || _.has(answerByKey, record.key)) return;
-        const value = label(record);
-        if (!_.isNil(value)) answerByKey[record.key] = value;
-    });
-    return answerByKey;
 }
 
 // How many members, not houses, matched each label - a household of four with one cup given
@@ -188,26 +180,15 @@ function defaultWindowOf(definition, definitions) {
     return resolveWindow(defaultWindowId(definition.default_window, definitions.datePresets), definitions.datePresets);
 }
 
-// The furthest stage a house has reached. Stages are ordered by the server; a cancelled stage
-// wins over any progress stage, because an abandoned agreement is not progress.
+// The furthest stage a house has reached; see reachedStage for how stages rank.
 export function applyStageFilter({records, definition, stages, window}) {
-    const progress = _.sortBy(_.filter(stages, stage => stage.kind !== "cancelled"), "order");
-    const cancelled = _.filter(stages, {kind: "cancelled"});
-    const reached = entry => {
-        if (_.some(cancelled, stage => _.isFinite(entry.dates[stage.concept_uuid]))) return _.first(cancelled);
-        return _.findLast(progress, stage => {
-            const time = entry.dates[stage.concept_uuid];
-            return _.isFinite(time) && inWindow(time, window);
-        });
-    };
+    const split = splitStages(stages);
     const label = record => {
-        const entry = _.first(entriesFor(record, definition));
-        if (!entry) return null;
-        const stage = reached(entry);
+        const stage = reachedStage(_.first(entriesFor(record, definition)), split, window);
         return stage ? stage.label : null;
     };
     const answerByKey = firstPerKey(records, label);
-    const ordered = _.map([...progress, ...cancelled], "label");
+    const ordered = _.map([...split.progress, ...split.cancelled], "label");
     const preset = _.fromPairs(_.map(stages, stage => [stage.label, stage.color]));
     return {answerByKey, answerColors: assignAnswerColors(ordered, preset)};
 }
@@ -263,7 +244,7 @@ function countKeys(answerByKey) {
 
 // One catalog entry per filter the preset offers, in the shape the "Colour houses by"
 // dropdown already renders. A filter nothing matches is left out, as the concept filters are.
-export function buildCustomCatalog({records, definitions}) {
+export function buildCustomCatalog({records, definitions, answerName = null}) {
     if (!definitions) return [];
     definitions = {...definitions, forms: distinctLabels(definitions.forms)};
     const filters = [];
@@ -318,11 +299,18 @@ export function buildCustomCatalog({records, definitions}) {
                  applyFilledByFilter({records, definition, window: defaultWindowOf(definition, definitions)}).answerByKey);
         });
     }
+    // What the office defined for itself comes after everything built in, until the menu says otherwise.
+    _.forEach(definitions.ruleFilters, ruleFilter => {
+        push({key: ruleFilter.id, label: ruleFilter.label, kind: KIND.rule, ruleFilter, defaultWindow: "overall", hasDates: false},
+             applyRuleFilter({records, filter: ruleFilter, definitions, answerName}).answerByKey);
+    });
     return filters;
 }
 
-export function applyCustomFilter(filter, {records, definitions, window, now}) {
+export function applyCustomFilter(filter, {records, definitions, window, now, answerName = null}) {
     switch (filter.kind) {
+        case KIND.rule:
+            return applyRuleFilter({records, filter: filter.ruleFilter, definitions, now, answerName});
         case KIND.followUp:
             return applyFollowUpFilter({records, rule: filter.rule, now});
         case KIND.completion:

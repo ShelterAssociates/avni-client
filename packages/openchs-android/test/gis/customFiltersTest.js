@@ -591,3 +591,56 @@ describe("follow-up rules in the definitions", () => {
         assert.isTrue(isCustomFilter(filter));
     });
 });
+
+describe("custom rule filters and the menu in the definitions", () => {
+    const ruleFilter = {id: "rule:1", label: "Water survey", rows: [
+        {label: "Missing", color: "#C0392B", all: [{type: "form", form_id: WATER, op: "not_filled"}]},
+        {label: "Done", color: "#1F8A4C", all: []},
+    ]};
+    const stageRule = {id: "rule:2", label: "Toilets done", rows: [
+        {label: "Complete", color: "#1F8A4C", all: [{type: "stage", form_id: DAILY, op: "reached", stages: ["Toilet complete"]}]}]};
+    const menu = [{key: "required", label: "Surveys missing", heading: "", show: true}];
+    const block = {custom_filters: {...payload.custom_filters, rule_filters: [ruleFilter, stageRule], menu}};
+    const withRules = parseDefinitions(block);
+    const access = (encounterTypes, programEncounterTypes = []) => ({Household: {
+        programs: _.isEmpty(programEncounterTypes) ? [] : ["Sanitation program"], encounterTypes, programEncounterTypes}});
+
+    it("are read from the server's block", () => {
+        assert.deepEqual(withRules.ruleFilters, [ruleFilter, stageRule]);
+        assert.deepEqual(withRules.menu, menu);
+    });
+
+    it("are absent from an older server's block", () => {
+        assert.deepEqual(definitions.ruleFilters, []);
+        assert.isNull(definitions.menu);
+    });
+
+    it("keep a rule filter only when the worker may see every form it names", () => {
+        assert.deepEqual(_.map(permittedForms(withRules, access(["Water"], ["Daily Reporting"])).ruleFilters, "id"), ["rule:1", "rule:2"]);
+        assert.deepEqual(_.map(permittedForms(withRules, access(["Water"])).ruleFilters, "id"), ["rule:1"]);
+        assert.deepEqual(_.map(permittedForms(withRules, access(["Sanitation"])).ruleFilters, "id"), []);
+    });
+
+    it("carry the menu through the access check untouched", () => {
+        assert.deepEqual(permittedForms(withRules, access(["Water"])).menu, menu);
+    });
+
+    const records = [record("1", {[WATER]: entry()}), record("2", {})];
+
+    it("offer a rule filter in the list with the houses it colours", () => {
+        const offered = _.find(buildCustomCatalog({records, definitions: withRules}), {key: "rule:1"});
+        assert.include(offered, {label: "Water survey", kind: KIND.rule, count: 2, hasDates: false});
+        assert.isTrue(isCustomFilter(offered));
+    });
+
+    it("leave out a rule filter no house meets", () => {
+        assert.isUndefined(_.find(buildCustomCatalog({records, definitions: withRules}), {key: "rule:2"}));
+    });
+
+    it("are applied like any other filter", () => {
+        const offered = _.find(buildCustomCatalog({records, definitions: withRules}), {key: "rule:1"});
+        const result = applyCustomFilter(offered, {records, definitions: withRules, window: null});
+        assert.deepEqual(result.answerByKey, {1: "Done", 2: "Missing"});
+        assert.deepEqual(result.answerColors, {Missing: "#C0392B", Done: "#1F8A4C"});
+    });
+});

@@ -9,6 +9,7 @@ import {combinedAnswerLabel, valueLabeller} from "./observationAnswers";
 import {assignAnswerColors, duplicateLabel, orderAnswerLabels} from "./colorCoding";
 import {presetAnswerColors} from "./filterColors";
 import {applyCustomFilter, buildCustomCatalog, isCustomFilter} from "./customFilters";
+import {arrangeFilters} from "./filterMenu";
 
 export const DUPLICATES_FILTER_KEY = "__duplicates__";
 
@@ -99,6 +100,23 @@ export function codedConceptsOnForms(forms) {
     return _.uniqBy(_.flatMap(forms, codedConceptsOnForm), "uuid");
 }
 
+// Every top-level question of the form, whatever its type: what a visit of that form can answer.
+// The answer filters only offer the coded ones, but a custom filter may also ask for a number or a date.
+export function conceptsOnForm(form) {
+    if (_.isNil(form)) return [];
+    return _(Array.from(form.formElementGroups || []))
+        .reject("voided")
+        .flatMap(group => Array.from(group.formElements || []))
+        .filter(formElement => !formElement.voided && _.isNil(formElement.groupUuid) && !_.isNil(formElement.concept))
+        .map("concept")
+        .uniqBy("uuid")
+        .value();
+}
+
+export function conceptsOnForms(forms) {
+    return _.uniqBy(_.flatMap(forms, conceptsOnForm), "uuid");
+}
+
 // How many households answered each concept, counted off the records the sweep already built.
 function countAnswers(records) {
     const counts = {};
@@ -111,7 +129,12 @@ function countAnswers(records) {
 // when there are any. `canViewAnswers` false hides the concept filters.
 // {filters, records}: the filters to offer (see above) and the per-household records every one of
 // them was counted from. One sweep built those records; nothing here touches Realm.
-export function buildFilterCatalog({concepts, statusMap, canViewAnswers = true, customDefinitions = null, records = []}) {
+//
+// `answerName` turns a stored answer uuid into its name, for the custom filters whose conditions
+// are written in answer names. The server's menu, when it sends one, then decides the order, the
+// names and what is hidden; without one the order below stands.
+export function buildFilterCatalog({concepts, statusMap, canViewAnswers = true, customDefinitions = null, records = [],
+                                    answerName = null}) {
     const filters = [];
     const duplicates = duplicateCount(statusMap);
     if (duplicates > 0) {
@@ -120,7 +143,7 @@ export function buildFilterCatalog({concepts, statusMap, canViewAnswers = true, 
     // What work is outstanding comes before what households answered: the dropdown is a long list,
     // and a worker looking for "which survey is missing" should not scroll past every question first.
     if (customDefinitions && canViewAnswers) {
-        filters.push(...buildCustomCatalog({records, definitions: customDefinitions}));
+        filters.push(...buildCustomCatalog({records, definitions: customDefinitions, answerName}));
     }
     if (canViewAnswers) {
         const counts = countAnswers(records);
@@ -129,7 +152,7 @@ export function buildFilterCatalog({concepts, statusMap, canViewAnswers = true, 
             if (count > 0) filters.push({key: concept.uuid, label: concept.name, kind: "concept", concept, count});
         });
     }
-    return {filters, records};
+    return {filters: arrangeFilters(filters, _.get(customDefinitions, "menu")), records};
 }
 
 // Exactly the concepts an admin ticked on the GIS server (get_structures_for_avni "map_filters"),
@@ -186,6 +209,9 @@ export function applyDuplicateFilter(statusMap) {
 
 export function applyFilter(filter, {conceptService, statusMap, filterStyles, records, customDefinitions, window}) {
     if (filter.kind === "duplicates") return applyDuplicateFilter(statusMap);
-    if (isCustomFilter(filter)) return applyCustomFilter(filter, {records, definitions: customDefinitions, window});
+    if (isCustomFilter(filter)) {
+        const answerName = conceptService ? uuid => _.get(conceptService.getConceptByUUID(uuid), "name", null) : null;
+        return applyCustomFilter(filter, {records, definitions: customDefinitions, window, answerName});
+    }
     return applyConceptFilter({records, concept: filter.concept, conceptService, filterStyles});
 }

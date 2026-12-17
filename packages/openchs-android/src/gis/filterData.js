@@ -24,13 +24,27 @@ export function dataKey({avniUuid, subjectTypeName, households, queueCount, last
 
 // A short, stable name for everything beyond the preset that decides what the records hold: the
 // follow-up rules and the questions an admin chose. Either can change with no new preset version.
-export function shapeOf({followUps = [], mapFilters = []} = {}) {
-    const parts = [..._.map(followUps, "id"), ..._.map(mapFilters, "concept_uuid")];
+// `ruleConcepts` are the questions the custom filters read: the records must hold their answers too.
+export function shapeOf({followUps = [], mapFilters = [], ruleConcepts = []} = {}) {
+    const asked = _.sortBy(_.uniq(ruleConcepts));
+    const parts = [..._.map(followUps, "id"), ..._.map(mapFilters, "concept_uuid"), ...asked];
     if (_.isEmpty(parts)) return "";
     let hash = 0;
     const text = parts.join(",");
     for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
-    return `${followUps.length}.${mapFilters.length}.${hash}`;
+    const counts = `${followUps.length}.${mapFilters.length}`;
+    return `${_.isEmpty(asked) ? counts : `${counts}.${asked.length}`}.${hash}`;
+}
+
+// A short name for what the server's definitions say. The list built in memory is kept under it,
+// so a menu reordered or a custom filter reworded on the server is drawn afresh from the stored
+// records - no sweep - instead of the list arranged for the older definitions being shown again.
+export function signature(value) {
+    if (_.isNil(value)) return "";
+    const text = JSON.stringify(value);
+    let hash = 0;
+    for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+    return `${text.length}.${hash}`;
 }
 
 export function isFresh(stored, key) {

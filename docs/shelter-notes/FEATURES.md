@@ -107,6 +107,23 @@ so choosing more questions on the server no longer means reading every visit of 
 change fixes questions on the Water, Waste, Sanitation and Electricity visits never being offered to
 a worker who also had a programme.
 
+**The office sets the order (2.6.1).** The order of the whole list, the name of each filter, the
+heading it sits under and whether it shows are set on the Shelter server (admin → *Filter menu
+lines*), including the filters that used to be fixed in the app (*Duplicates*, *Required forms*,
+*Filled but not occupied*). A heading is drawn as a row that cannot be picked, with its filters
+indented under it. A filter the menu does not list still shows, after the listed ones. A server
+that sends no menu leaves the list in the app's own order. Code: `src/gis/filterMenu.js`.
+
+**Filters the office writes itself (2.6.1).** A custom filter is a set of legend rows, each with
+conditions a house must all meet: an answer, a number, a date, a form filled or not, the stage a
+form has reached, the state of a follow-up. A house is counted under the first row it meets; a row
+with no conditions takes what is left. The conditions are written in plain words on the server
+(admin → *Custom map filters*), sent as data, and worked out on the phone from the records the
+other filters already read, so they cost no extra pass and need no rebuild of the app. A worker is
+offered a custom filter only when the Avni login may view every form and every question it uses.
+A filter carrying a condition this build does not know (a newer server) is left out whole. Code:
+`src/gis/ruleFilters.js`, shared helpers in `src/gis/formEntries.js`.
+
 The figures come from the phone's own synced data, so they are as current as the last sync. A
 worker sees only the forms the Avni account is allowed to view.
 
@@ -372,6 +389,14 @@ window, a member or household **roll-up**, a **Pairs with** post form, and a def
 which structures a form is expected for. A preset applies to a slum, a city or everywhere, the most
 specific winning. `python manage.py seed_filter_preset` fills one with every active form of a
 subject type; trim it afterwards in the admin.
+
+### 6.4a Ordering the list and writing custom filters
+Shelter admin → **Filter menu lines**: one line per filter, with its order, an optional label and
+heading, and a *show* tick. Fill a preset's menu once (preset action **Fill the filter menu**, or
+`python manage.py sync_filter_menu`); new filters then get their line by themselves. Shelter admin →
+**Custom map filters**: a name and legend rows, each with its conditions, one per line. The full
+wording is in the Shelter repo, `docs/map-filter-menu-and-custom-filters.md`. Both reach the phone
+at its next sync and need 2.6.1.
 
 ### 6.5 Forcing phones to update
 Shelter admin → **Avni → Avni app releases** → add a row: **minimum version** (e.g. `2.5.0`),

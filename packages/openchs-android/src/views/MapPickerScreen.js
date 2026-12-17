@@ -43,10 +43,12 @@ import ProgramEnrolmentService from '../service/ProgramEnrolmentService';
 import EncounterService from '../service/EncounterService';
 import { OVERALL, resolveWindow, windowChoices } from '../gis/dateWindow';
 import {
-    STATUS, buildStatusMap, mergeStatus, buildFilterCatalog, applyFilter, canViewSubjectType, codedConceptsOnForm,
-    codedConceptsOnForms, statusCounts, answerCounts, chosenConcepts,
+    STATUS, buildStatusMap, mergeStatus, buildFilterCatalog, applyFilter, canViewSubjectType,
+    codedConceptsOnForms, conceptsOnForm, conceptsOnForms, statusCounts, answerCounts, chosenConcepts,
 } from '../gis/mapData';
 import { formConceptsFor, registrationOnly, viewableForms } from '../gis/viewableForms';
+import { dropdownItems, hasHeadings } from '../gis/filterMenu';
+import { readableRuleFilters, ruleConceptUuids } from '../gis/ruleFilters';
 
 const STATUS_FILTER = '__status__';
 const EXTRA_MESSAGES = {
@@ -382,7 +384,8 @@ class MapPickerScreen extends AbstractComponent {
         statusMap = statusMap || this.state.statusMap;
         const published = relevantForms(parseDefinitions(this.state.geojson), this.mapSubjectTypes());
         const access = published ? this.accessFor(_.map(published.forms, 'subject_type')) : {};
-        const customDefinitions = permittedForms(published, access);
+        // Narrowed once more further down, to the custom filters whose questions this worker may read.
+        let customDefinitions = permittedForms(published, access);
         if (published) {
             const everything = this.context.getService(PrivilegeService).hasAllPrivileges();
             General.logDebug('MapPickerScreen', `custom filters: ${published.forms.length} defined, `
@@ -404,11 +407,16 @@ class MapPickerScreen extends AbstractComponent {
             shape: filterData.shapeOf({
                 followUps: _.get(customDefinitions, 'followUps'),
                 mapFilters: _.get(this.state.geojson, 'map_filters'),
+                ruleConcepts: ruleConceptUuids(_.get(customDefinitions, 'ruleFilters')),
             }),
         });
-        if (filterCatalogs[cacheKey]) {
-            this.setState({...filterCatalogs[cacheKey], filtersBuilt: true, filtersBuilding: false});
-            return filterCatalogs[cacheKey];
+        // The list in memory also depends on what the definitions say - the menu's order and names,
+        // a custom filter's rows - none of which change the stored records. So it is kept under the
+        // definitions too: a menu edited on the server redraws the list from the file, with no sweep.
+        const catalogKey = `${cacheKey}|${filterData.signature(customDefinitions)}`;
+        if (filterCatalogs[catalogKey]) {
+            this.setState({...filterCatalogs[catalogKey], filtersBuilt: true, filtersBuilding: false});
+            return filterCatalogs[catalogKey];
         }
         try {
             const t0 = Date.now();
@@ -424,33 +432,47 @@ class MapPickerScreen extends AbstractComponent {
             const forms = subjectType ? this.viewableForms(subjectType) : { registration: null, others: [], byId: {} };
             const concepts = chosenConcepts(codedConceptsOnForms([forms.registration, ...forms.others]),
                 _.get(this.state.geojson, 'map_filters', []));
+            // A custom filter is offered only when every question it asks sits on a form this worker
+            // may view - the rule the answer filters follow. Its questions are then read in the same
+            // sweep, without being offered as filters themselves.
+            const readable = conceptsOnForms([forms.registration, ...forms.others]);
+            if (customDefinitions) {
+                customDefinitions = {...customDefinitions, ruleFilters: readableRuleFilters(
+                    customDefinitions.ruleFilters, new Set(_.map(readable, 'uuid')))};
+            }
+            const asked = new Set(ruleConceptUuids(_.get(customDefinitions, 'ruleFilters')));
+            const sweptConcepts = _.uniqBy([...concepts, ..._.filter(readable, concept => asked.has(concept.uuid))], 'uuid');
             // Only a question no visit form carries may be left out of the visit scan: "Do you have a
             // toilet at home?" is on the registration form and on the Sanitation visit that answers it.
+            // Questions of every type are compared, since a custom filter may read a number or a date.
             const registrationConcepts = registrationOnly(
-                codedConceptsOnForms([forms.registration]), codedConceptsOnForms(forms.others));
+                conceptsOnForms([forms.registration]), conceptsOnForms(forms.others));
             const formConcepts = formConceptsFor({
-                byId: forms.byId, conceptsOn: codedConceptsOnForm, definitions: customDefinitions });
-            const onlyOnRegistration = _.every(concepts,
+                byId: forms.byId, conceptsOn: conceptsOnForm, definitions: customDefinitions });
+            const onlyOnRegistration = _.every(sweptConcepts,
                 concept => _.some(registrationConcepts, {uuid: concept.uuid}));
-            Perf.mark('map.filterInputs', {concepts: concepts.length, onlyOnRegistration,
+            Perf.mark('map.filterInputs', {concepts: sweptConcepts.length, onlyOnRegistration,
+                ruleFilters: _.get(customDefinitions, 'ruleFilters.length', 0),
                 customForms: _.get(customDefinitions, 'forms.length', 0), subjects: subjects.length});
             const sweptAt = Date.now();
             const records = stored || (canViewAnswers
-                ? await this.sweepRecords(subjects, customDefinitions, concepts, registrationConcepts, formConcepts)
+                ? await this.sweepRecords(subjects, customDefinitions, sweptConcepts, registrationConcepts, formConcepts)
                 : []);
             const sweepMs = Date.now() - sweptAt;
             const catalogAt = Date.now();
+            const conceptService = this.context.getService(ConceptService);
             const catalog = buildFilterCatalog({
                 concepts,
                 statusMap,
                 canViewAnswers,
                 customDefinitions,
                 records,
+                answerName: uuid => _.get(conceptService.getConceptByUUID(uuid), 'name', null),
             });
             Perf.mark('map.filterCatalog', {ms: Date.now() - t0, filters: catalog.filters.length,
                 records: catalog.records.length, sweepMs, foldMs: Date.now() - catalogAt});
             catalog.customDefinitions = customDefinitions;
-            filterCatalogs[cacheKey] = catalog;
+            filterCatalogs[catalogKey] = catalog;
             if (this.state.avniUuid === avniUuid) {
                 this.setState({...catalog, filtersBuilt: true, filtersBuilding: false});
             }
@@ -1342,8 +1364,8 @@ if (window.L) {
         if (this.state.select && slums.length <= 1) return null;
         const extras = noStructures ? 0 : this.extrasNotOnMap().length;
         const { filtersBuilt } = this.state;
-        const filterItems = [{ label: 'Survey status', value: STATUS_FILTER },
-            ...filters.map(f => ({ label: `${f.label} (${f.count})`, value: f.key }))];
+        // In the order, under the names and beneath the headings the GIS server's menu gives them.
+        const filterItems = dropdownItems(filters, { label: 'Survey status', value: STATUS_FILTER });
         const dropdown = (props) => (
             <DropDownPicker
                 listMode="MODAL" modalProps={{ animationType: 'fade' }} modalContentContainerStyle={styles.dropdownModal}
@@ -1368,6 +1390,8 @@ if (window.L) {
                     <View style={styles.control}>
                         {dropdown({
                             items: filterItems, value: activeFilter || STATUS_FILTER, open: filterOpen, searchable: true,
+                            // A heading is a row that cannot be picked; without headings every row can.
+                            categorySelectable: !hasHeadings(filters),
                             setOpen: open => {
                                 // Nothing worth opening until the list exists: tapping prepares it
                                 // behind the overlay rather than showing a dropdown with one dead row.

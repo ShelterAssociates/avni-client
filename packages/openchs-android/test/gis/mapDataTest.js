@@ -268,3 +268,69 @@ describe("buildFilterCatalog with custom filters", () => {
         assert.deepEqual(before.filters.map(f => f.key), [DUPLICATES_FILTER_KEY, TOILET.uuid]);
     });
 });
+
+describe("buildFilterCatalog with a menu and rule filters", () => {
+    const WATER = "enc:Household:Water";
+    const block = menu => parseDefinitions({custom_filters: {
+        forms: [{id: WATER, label: "Water", kind: "enc", subject_type: "Household", program: "",
+                 encounter_type: "Water", required: true, rollup: "household",
+                 default_window: "overall", colors: {filled: "#1F8A4C", absent: "#C0392B"}}],
+        completeness: {label: "Required forms", default_window: "overall"},
+        date_presets: [],
+        rule_filters: [{id: "rule:1", label: "Toilet needed", rows: [
+            {label: "No toilet", color: "#C0392B", all: [{type: "answer", concept_uuid: TOILET.uuid, op: "in", answers: ["No"]}]}]}],
+        menu,
+    }});
+    const statusMap = buildStatusMap(subjects);
+    const answerName = uuid => _.get(conceptService.getConceptByUUID(uuid), "name", null);
+    const build = menu => buildFilterCatalog({concepts: [TOILET], records, statusMap, customDefinitions: block(menu), answerName});
+
+    it("keeps the app's own order when the server sends no menu", () => {
+        assert.deepEqual(build(undefined).filters.map(f => f.label),
+            ["Duplicates", "Water", "Required forms", "Toilet needed", TOILET.name]);
+    });
+
+    it("counts a rule filter by the answer names the concepts carry", () => {
+        assert.include(_.find(build(undefined).filters, {key: "rule:1"}), {count: 1, kind: KIND.rule});
+    });
+
+    it("arranges, renames and hides by the menu", () => {
+        const {filters} = build([
+            {key: `concept:${TOILET.uuid}`, label: "Toilet at home", heading: "Sanitation", show: true},
+            {key: "rule:1", label: "", heading: "Sanitation", show: true},
+            {key: "required", label: "", heading: "", show: false},
+            {key: "duplicates", label: "", heading: "", show: true},
+        ]);
+        assert.deepEqual(filters.map(f => f.label), ["Toilet at home", "Toilet needed", "Duplicates", "Water"]);
+        assert.deepEqual(filters.slice(0, 2).map(f => f.heading), ["Sanitation", "Sanitation"]);
+    });
+
+    it("applies a rule filter through applyFilter, naming answers with the concept service", () => {
+        const customDefinitions = block(undefined);
+        const filter = _.find(build(undefined).filters, {key: "rule:1"});
+        const {answerByKey, answerColors} = applyFilter(filter, {records, customDefinitions, window: null, conceptService, statusMap});
+        assert.deepEqual(answerByKey, {1: "No toilet"});
+        assert.deepEqual(answerColors, {"No toilet": "#C0392B"});
+    });
+});
+
+describe("conceptsOnForm", () => {
+    const {conceptsOnForm, conceptsOnForms} = require("../../src/gis/mapData");
+    const NUMBER = {uuid: "n-uuid", name: "Members", datatype: Concept.dataType.Numeric};
+    const DATE = {uuid: "d-uuid", name: "Agreement", datatype: Concept.dataType.Date};
+    const form = {formElementGroups: [
+        {voided: false, formElements: [{concept: TOILET}, {concept: NUMBER}, {concept: DATE, voided: true}]},
+        {voided: false, formElements: [{concept: DATE}, {concept: TOILET}, {concept: OCCUPANCY, groupUuid: "qg-1"}]},
+        {voided: true, formElements: [{concept: OCCUPANCY}]},
+    ]};
+
+    it("takes the top-level questions of every type, once each, leaving out what is voided", () => {
+        assert.deepEqual(conceptsOnForm(form).map(c => c.uuid), [TOILET.uuid, NUMBER.uuid, DATE.uuid]);
+        assert.deepEqual(conceptsOnForm(null), []);
+    });
+
+    it("unions several forms", () => {
+        const other = {formElementGroups: [{formElements: [{concept: OCCUPANCY}, {concept: NUMBER}]}]};
+        assert.deepEqual(conceptsOnForms([form, null, other]).map(c => c.uuid), [TOILET.uuid, NUMBER.uuid, DATE.uuid, OCCUPANCY.uuid]);
+    });
+});

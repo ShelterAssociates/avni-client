@@ -71,4 +71,45 @@ describe("shapeOf", () => {
         assert.notEqual(one, shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}, {concept_uuid: "b"}]}));
         assert.equal(one, shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}]}));
     });
+
+    it("changes with the questions the custom filters read", () => {
+        const base = shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}]});
+        const reading = shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}], ruleConcepts: ["b"]});
+        assert.notEqual(reading, base);
+        assert.notEqual(reading, shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}], ruleConcepts: ["c"]}));
+        assert.notEqual(shapeOf({ruleConcepts: ["b"]}), "");
+        // The same questions in another order read the same records.
+        assert.equal(shapeOf({ruleConcepts: ["b", "c"]}), shapeOf({ruleConcepts: ["c", "b"]}));
+    });
+});
+
+describe("signature", () => {
+    const {signature} = require("../../src/gis/filterData");
+    const definitions = {forms: [{id: "enc:Household:Water", label: "Water"}],
+        menu: [{key: "duplicates", label: "", heading: "", show: true}, {key: "required", label: "", heading: "", show: true}],
+        ruleFilters: [{id: "rule:1", label: "Stuck", rows: [{label: "Stuck", all: []}]}]};
+    const changed = change => { const copy = JSON.parse(JSON.stringify(definitions)); change(copy); return signature(copy); };
+
+    it("is the same for the same definitions", () => {
+        assert.equal(signature(JSON.parse(JSON.stringify(definitions))), signature(definitions));
+    });
+
+    it("moves when the menu is reordered, renamed, regrouped or a line is hidden", () => {
+        const base = signature(definitions);
+        assert.notEqual(changed(copy => copy.menu.reverse()), base);
+        assert.notEqual(changed(copy => { copy.menu[0].label = "Twice"; }), base);
+        assert.notEqual(changed(copy => { copy.menu[0].heading = "Checks"; }), base);
+        assert.notEqual(changed(copy => { copy.menu[0].show = false; }), base);
+    });
+
+    it("moves when a custom filter or a form's name changes", () => {
+        const base = signature(definitions);
+        assert.notEqual(changed(copy => { copy.ruleFilters[0].rows[0].label = "Stuck 30 days"; }), base);
+        assert.notEqual(changed(copy => { copy.forms[0].label = "Water survey"; }), base);
+    });
+
+    it("is empty for nothing", () => {
+        assert.equal(signature(null), "");
+        assert.equal(signature(undefined), "");
+    });
 });
