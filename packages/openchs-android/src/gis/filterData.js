@@ -14,9 +14,23 @@ export function dataPath(avniUuid) {
     return `${DIRECTORY}/filterdata_${avniUuid}.json`;
 }
 
-export function dataKey({avniUuid, subjectTypeName, households, queueCount, lastLoaded, preset}) {
-    return [avniUuid, subjectTypeName, households, queueCount, lastLoaded,
-        _.get(preset, "name"), _.get(preset, "version")].join("|");
+// `shape` names anything extra the records must carry (the follow-up rules in force), so a file
+// swept before a rule arrived is not mistaken for one that holds its history.
+export function dataKey({avniUuid, subjectTypeName, households, queueCount, lastLoaded, preset, shape = ""}) {
+    const key = [avniUuid, subjectTypeName, households, queueCount, lastLoaded,
+        _.get(preset, "name"), _.get(preset, "version")];
+    return (shape ? [...key, shape] : key).join("|");
+}
+
+// A short, stable name for everything beyond the preset that decides what the records hold: the
+// follow-up rules and the questions an admin chose. Either can change with no new preset version.
+export function shapeOf({followUps = [], mapFilters = []} = {}) {
+    const parts = [..._.map(followUps, "id"), ..._.map(mapFilters, "concept_uuid")];
+    if (_.isEmpty(parts)) return "";
+    let hash = 0;
+    const text = parts.join(",");
+    for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+    return `${followUps.length}.${mapFilters.length}.${hash}`;
 }
 
 export function isFresh(stored, key) {

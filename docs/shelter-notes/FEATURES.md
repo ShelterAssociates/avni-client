@@ -85,12 +85,27 @@ These come from the forms of a *filter preset* the Shelter server sends with the
 | Pre/post impact | *Pre only* / *Both filled* / *Post only* |
 | `<form> filled by` | One row per login that filled the form |
 | Filled but not occupied | Data recorded against a structure that is not occupied |
+| `<follow-up rule>` (2.6.0) | e.g. *Cup follow-up*: *Take cup back* / *Follow-up overdue* / *Follow-up due* / *Follow-up needed* / *Waiting for next cycle* / *Done* |
 
 A **date dropdown** (*Overall* or a financial year) appears beside "Colour houses by" when the
 filter is about dates. A form is "expected" only where the structure is occupied, so a shop or a
 locked house is neither filled nor missing. Forms recorded on a family member (for example
 menstrual hygiene) colour the house if any member matches, and the legend reads
 `4 houses · 7 members`.
+
+**Follow-up rules (2.6.0).** Avni schedules the next menstrual hygiene follow-up after every visit,
+whatever was answered, so its own lists never say a member is finished. The rule the team works to
+is set on the Shelter server (admin → *Follow-up rules*) and answered on the phone from the visits it
+already holds: two follow-ups in a row that say the cup was used and the member is *Done*; three
+that say it was not, in total, and the house shows *Take cup back* in red. While a member is still
+open the label comes from Avni's schedule for the next visit (overdue, due, or waiting for the next
+cycle). A house takes its most urgent member. Code: `src/gis/followUps.js`.
+
+**Speed (2.6.0).** A visit is opened only for the questions its own form carries
+(`src/gis/viewableForms.js`, `visitConcepts` in `householdSweep.js`), and a member's visit for none,
+so choosing more questions on the server no longer means reading every visit of every form. The same
+change fixes questions on the Water, Waste, Sanitation and Electricity visits never being offered to
+a worker who also had a programme.
 
 The figures come from the phone's own synced data, so they are as current as the last sync. A
 worker sees only the forms the Avni account is allowed to view.

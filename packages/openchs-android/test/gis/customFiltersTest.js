@@ -544,3 +544,50 @@ describe("distinctLabels", () => {
         assert.strictEqual(distinctLabels(forms)[0], forms[0]);
     });
 });
+
+describe("follow-up rules in the definitions", () => {
+    const FOLLOW_UP_FORM = "penc:Family Member:Menstrual hygiene:Menstrual hygiene Follow-up";
+    const rule = {id: "followup:1", label: "Cup follow-up", form_id: FOLLOW_UP_FORM, rollup: "member",
+        concept_uuid: "c-used", positive: ["Yes"], done_after: 2, stop_after: 3,
+        stop_label: "Take cup back", done_label: "Done - using cup"};
+    const form = {id: FOLLOW_UP_FORM, label: "Menstrual hygiene Follow-up", kind: "penc", subject_type: "Family Member",
+        program: "Menstrual hygiene", encounter_type: "Menstrual hygiene Follow-up", rollup: "member",
+        default_window: "current_fy", show_as_filter: false};
+    const block = {custom_filters: {preset: {name: "Shelter default", version: 2}, forms: [form], follow_ups: [rule]}};
+    const visits = answers => answers.map((answer, index) => ({date: time("2026-01-10") + index * 86400000,
+        answers: {"c-used": answer}}));
+    const records = [{key: "7", uuid: "h7", forms: {},
+        members: [{uuid: "m1", forms: {[FOLLOW_UP_FORM]: {filled: true, history: visits(["No", "No", "No"])}}}]}];
+
+    it("are read from the server's block", () => {
+        assert.deepEqual(parseDefinitions(block).followUps, [rule]);
+    });
+
+    it("are empty for a server that sends none", () => {
+        assert.deepEqual(parseDefinitions(payload).followUps, []);
+    });
+
+    it("are dropped for a worker whose groups may not view the follow-up form", () => {
+        const definitions = parseDefinitions(block);
+        const allowed = {"Family Member": {programs: ["Menstrual hygiene"], encounterTypes: [],
+            programEncounterTypes: ["Menstrual hygiene Follow-up"]}};
+        assert.lengthOf(permittedForms(definitions, allowed).followUps, 1);
+        assert.lengthOf(permittedForms(definitions, {"Family Member": {programs: [], encounterTypes: [],
+            programEncounterTypes: []}}).followUps, 0);
+    });
+
+    it("become one filter each in the list, even when the form itself is hidden", () => {
+        const catalog = buildCustomCatalog({records, definitions: parseDefinitions(block)});
+        assert.deepEqual(_.map(catalog, "label"), ["Cup follow-up"]);
+        assert.equal(catalog[0].kind, KIND.followUp);
+        assert.isFalse(catalog[0].hasDates);
+        assert.equal(catalog[0].count, 1);
+    });
+
+    it("colour the map through applyCustomFilter", () => {
+        const definitions = parseDefinitions(block);
+        const [filter] = buildCustomCatalog({records, definitions});
+        assert.deepEqual(applyCustomFilter(filter, {records, definitions}).answerByKey, {"7": "Take cup back"});
+        assert.isTrue(isCustomFilter(filter));
+    });
+});

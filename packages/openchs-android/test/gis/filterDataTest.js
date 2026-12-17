@@ -45,3 +45,30 @@ describe("isFresh", () => {
         assert.isFalse(isFresh(null, id));
     });
 });
+
+describe("dataKey and what the records hold", () => {
+    it("changes when the records must carry something new, so an old file is not reused", () => {
+        assert.notEqual(dataKey(key), dataKey({...key, shape: "followup:1"}));
+        assert.notEqual(dataKey({...key, shape: "followup:1"}), dataKey({...key, shape: "followup:1,followup:2"}));
+    });
+
+    it("is the key it always was when nothing new is asked for", () => {
+        assert.equal(dataKey(key), dataKey({...key, shape: ""}));
+    });
+});
+
+describe("shapeOf", () => {
+    const {shapeOf} = require("../../src/gis/filterData");
+
+    it("is empty when the server asks for nothing beyond the preset", () => {
+        assert.equal(shapeOf({}), "");
+        assert.equal(shapeOf({followUps: [], mapFilters: []}), "");
+    });
+
+    it("changes with the follow-up rules and with the questions chosen on the server", () => {
+        const one = shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}]});
+        assert.notEqual(one, shapeOf({followUps: [], mapFilters: [{concept_uuid: "a"}]}));
+        assert.notEqual(one, shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}, {concept_uuid: "b"}]}));
+        assert.equal(one, shapeOf({followUps: [{id: "followup:1"}], mapFilters: [{concept_uuid: "a"}]}));
+    });
+});

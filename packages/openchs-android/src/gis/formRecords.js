@@ -16,7 +16,7 @@ export function formId(...parts) {
 
 // The date questions worth reading per form: the anchor a date window compares against and
 // every stage date. Anything else stays unread, which is most of a 132-question form.
-export function dateConceptsByForm({forms = [], stages = []} = {}) {
+export function dateConceptsByForm({forms = [], stages = [], followUps = []} = {}) {
     const byForm = {};
     const add = (id, uuid) => {
         if (!id || !uuid) return;
@@ -24,6 +24,8 @@ export function dateConceptsByForm({forms = [], stages = []} = {}) {
     };
     _.forEach(forms, form => add(form.id, form.anchor_concept_uuid));
     _.forEach(stages, stage => add(stage.form_id, stage.concept_uuid));
+    // The date that says who a follow-up rule applies to, e.g. the cup-giving date of the enrolment.
+    _.forEach(followUps, rule => add(rule.starts_with_form_id, rule.starts_with_date_concept_uuid));
     return byForm;
 }
 
@@ -73,7 +75,17 @@ function fold(visits, wanted = null) {
         const entry = entryFor(forms, visit.id);
         entry.count++;
         Object.assign(entry.dates, visit.dates);
-        if (_.isNil(visit.date) || !_.isNil(visit.cancelDate)) return;
+        const filled = !_.isNil(visit.date) && _.isNil(visit.cancelDate);
+        // Only a form a follow-up rule reads carries `history`: what each visit answered, and the
+        // visits AVNI has scheduled that nobody has made or cancelled yet.
+        if (visit.history) {
+            if (filled) {
+                (entry.history = entry.history || []).push({date: visit.date, answers: visit.history});
+            } else if (_.isNil(visit.date) && _.isNil(visit.cancelDate)) {
+                (entry.scheduled = entry.scheduled || []).push({earliest: visit.earliest, max: visit.max});
+            }
+        }
+        if (!filled) return;
         entry.filled = true;
         if (entry.date === null || visit.date >= entry.date) {
             entry.date = visit.date;

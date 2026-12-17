@@ -43,9 +43,10 @@ import ProgramEnrolmentService from '../service/ProgramEnrolmentService';
 import EncounterService from '../service/EncounterService';
 import { OVERALL, resolveWindow, windowChoices } from '../gis/dateWindow';
 import {
-    STATUS, buildStatusMap, mergeStatus, buildFilterCatalog, applyFilter, canViewSubjectType, codedConceptsOnForms,
-    statusCounts, answerCounts, chosenConcepts,
+    STATUS, buildStatusMap, mergeStatus, buildFilterCatalog, applyFilter, canViewSubjectType, codedConceptsOnForm,
+    codedConceptsOnForms, statusCounts, answerCounts, chosenConcepts,
 } from '../gis/mapData';
+import { formConceptsFor, registrationOnly, viewableForms } from '../gis/viewableForms';
 
 const STATUS_FILTER = '__status__';
 const EXTRA_MESSAGES = {
@@ -258,17 +259,12 @@ class MapPickerScreen extends AbstractComponent {
     // user's groups may view the subject type; plus a duplicates filter when any exist.
     // Registration, enrolment and visit forms the user may see for this subject type: their coded questions are the filters.
     viewableForms(subjectType) {
-        const formMappingService = this.context.getService(FormMappingService);
-        const programs = this.context.getService(ProgramService).getAllowedViewPrograms([subjectType]);
-        const encounterTypes = this.context.getService(EncounterTypeService).getAllowedViewEncounterTypes([subjectType], programs);
-        return {
-            registration: formMappingService.findRegistrationForm(subjectType),
-            others: [
-                ...programs.map(program => formMappingService.findFormForProgramEnrolment(program, subjectType)),
-                ...encounterTypes.map(encounterType => formMappingService.findFormForEncounterType(encounterType,
-                    formMappingService.findProgramUUIDForEncounterType(encounterType, subjectType) ? Form.formTypes.ProgramEncounter : Form.formTypes.Encounter, subjectType)),
-            ],
-        };
+        return viewableForms({
+            subjectType,
+            formMappingService: this.context.getService(FormMappingService),
+            programService: this.context.getService(ProgramService),
+            encounterTypeService: this.context.getService(EncounterTypeService),
+        });
     }
 
     // What this worker's Avni groups may view, per subject type the preset mentions. General and
@@ -307,13 +303,14 @@ class MapPickerScreen extends AbstractComponent {
     // One sweep over the slum, serving every filter: each household, enrolment and visit is read
     // once and everything any filter needs is taken from it then. The answer filters used to walk
     // the same households all over again, which is what made a large slum take minutes.
-    async sweepRecords(subjects, definitions, concepts, registrationConcepts = []) {
+    async sweepRecords(subjects, definitions, concepts, registrationConcepts = [], formConcepts = null) {
         const slumUuid = this.state.avniUuid;
         const conceptService = this.context.getService(ConceptService);
         const plan = sweepPlan({
             definitions,
             concepts,
             registrationConcepts,
+            formConcepts,
             occupancyConceptUuid: _.get(definitions, 'occupancy.concept_uuid', null),
             dateConcepts: dateConceptsByForm(definitions),
             resolveAnswer: uuid => {
@@ -402,6 +399,12 @@ class MapPickerScreen extends AbstractComponent {
             queueCount: this.context.getService(EntityQueueService).getTotalQueueCount(),
             lastLoaded: this.context.getService(EntitySyncStatusService).getLastLoaded(),
             preset: _.get(customDefinitions, 'preset'),
+            // A new follow-up rule or a newly chosen question needs the slum read again, even
+            // though neither moves the preset version.
+            shape: filterData.shapeOf({
+                followUps: _.get(customDefinitions, 'followUps'),
+                mapFilters: _.get(this.state.geojson, 'map_filters'),
+            }),
         });
         if (filterCatalogs[cacheKey]) {
             this.setState({...filterCatalogs[cacheKey], filtersBuilt: true, filtersBuilding: false});
@@ -418,17 +421,22 @@ class MapPickerScreen extends AbstractComponent {
                 ? this.context.getService(EntityService).findByKey('name', subjectTypeName, SubjectType.schema.name)
                 : null;
             const canViewAnswers = subjectType ? canViewSubjectType(this.context.getService(PrivilegeService), subjectType) : false;
-            const forms = subjectType ? this.viewableForms(subjectType) : { registration: null, others: [] };
+            const forms = subjectType ? this.viewableForms(subjectType) : { registration: null, others: [], byId: {} };
             const concepts = chosenConcepts(codedConceptsOnForms([forms.registration, ...forms.others]),
                 _.get(this.state.geojson, 'map_filters', []));
-            const registrationConcepts = codedConceptsOnForms([forms.registration]);
+            // Only a question no visit form carries may be left out of the visit scan: "Do you have a
+            // toilet at home?" is on the registration form and on the Sanitation visit that answers it.
+            const registrationConcepts = registrationOnly(
+                codedConceptsOnForms([forms.registration]), codedConceptsOnForms(forms.others));
+            const formConcepts = formConceptsFor({
+                byId: forms.byId, conceptsOn: codedConceptsOnForm, definitions: customDefinitions });
             const onlyOnRegistration = _.every(concepts,
                 concept => _.some(registrationConcepts, {uuid: concept.uuid}));
             Perf.mark('map.filterInputs', {concepts: concepts.length, onlyOnRegistration,
                 customForms: _.get(customDefinitions, 'forms.length', 0), subjects: subjects.length});
             const sweptAt = Date.now();
             const records = stored || (canViewAnswers
-                ? await this.sweepRecords(subjects, customDefinitions, concepts, registrationConcepts)
+                ? await this.sweepRecords(subjects, customDefinitions, concepts, registrationConcepts, formConcepts)
                 : []);
             const sweepMs = Date.now() - sweptAt;
             const catalogAt = Date.now();

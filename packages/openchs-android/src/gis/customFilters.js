@@ -9,6 +9,7 @@ import _ from "lodash";
 import {assignAnswerColors} from "./colorCoding";
 import {anchorTime, FILLED, NOT_FILLED} from "./customFilterLabels";
 import {defaultWindowId, inWindow, resolveWindow} from "./dateWindow";
+import {applyFollowUpFilter} from "./followUps";
 
 export const KIND = {
     completion: "completion",
@@ -17,6 +18,7 @@ export const KIND = {
     pair: "impactPair",
     filledBy: "filledBy",
     anomaly: "anomaly",
+    followUp: "followUp",
 };
 
 export const UNEXPECTED_LABEL = "Nothing recorded";
@@ -33,6 +35,7 @@ export function parseDefinitions(geojson) {
         completeness: block.completeness || null,
         filledBy: _.get(block, "filled_by.enabled", false) === true,
         occupancy: block.occupancy || null,
+        followUps: _.filter(block.follow_ups, rule => rule.id && rule.form_id && rule.concept_uuid),
     };
 }
 
@@ -79,6 +82,7 @@ function withForms(definitions, forms) {
         forms,
         stages: _.filter(definitions.stages, stage => ids.has(stage.form_id)),
         pairs: _.filter(definitions.pairs, pair => ids.has(pair.pre_form_id) && ids.has(pair.post_form_id)),
+        followUps: _.filter(definitions.followUps, rule => ids.has(rule.form_id)),
         completeness: _.some(forms, "required") ? definitions.completeness : null,
     };
 }
@@ -288,6 +292,12 @@ export function buildCustomCatalog({records, definitions}) {
         push({key: `${KIND.pair}:${pair.id}`, label: pair.label, kind: KIND.pair, pair, defaultWindow: "overall", hasDates: true},
              applyPairFilter({records, pair, definitions}).answerByKey);
     });
+    // What still has to be done comes before what was done: one filter per rule, not one per form.
+    _.forEach(definitions.followUps, rule => {
+        push({key: `${KIND.followUp}:${rule.id}`, label: rule.label, kind: KIND.followUp, rule,
+              defaultWindow: "overall", hasDates: false, memberRollup: rule.rollup === "member"},
+             applyFollowUpFilter({records, rule}).answerByKey);
+    });
     if (definitions.completeness) {
         push({key: KIND.completeness, label: definitions.completeness.label, kind: KIND.completeness,
               defaultWindow: defaultWindowId(definitions.completeness.default_window, definitions.datePresets),
@@ -311,8 +321,10 @@ export function buildCustomCatalog({records, definitions}) {
     return filters;
 }
 
-export function applyCustomFilter(filter, {records, definitions, window}) {
+export function applyCustomFilter(filter, {records, definitions, window, now}) {
     switch (filter.kind) {
+        case KIND.followUp:
+            return applyFollowUpFilter({records, rule: filter.rule, now});
         case KIND.completion:
             return applyCompletionFilter({records, definition: filter.definition, window,
                 occupancy: _.get(definitions, "occupancy")});

@@ -24,7 +24,7 @@ function timeOf(value) {
 
 // Everything the sweep must look for, worked out once from the definitions and the offered concepts.
 export function sweepPlan({definitions = null, concepts = [], occupancyConceptUuid = null, dateConcepts = {},
-                           resolveAnswer = null, registrationConcepts = []} = {}) {
+                           resolveAnswer = null, registrationConcepts = [], formConcepts = null} = {}) {
     const forms = _.get(definitions, "forms", []);
     const of = kind => _.filter(forms, {kind});
     const conceptUuids = new Set(_.compact(_.map(concepts, "uuid")));
@@ -35,9 +35,20 @@ export function sweepPlan({definitions = null, concepts = [], occupancyConceptUu
     const onRegistration = new Set(_.compact(_.map(registrationConcepts, "uuid")));
     if (occupancyConceptUuid) onRegistration.add(occupancyConceptUuid);
     const visitConceptUuids = new Set([...conceptUuids].filter(uuid => !onRegistration.has(uuid)));
+    // What a follow-up rule reads: the answer every visit of its form gave to one question.
+    const historyConcepts = {};
+    _.forEach(_.get(definitions, "followUps", []), rule => {
+        if (!rule.form_id || !rule.concept_uuid) return;
+        (historyConcepts[rule.form_id] = historyConcepts[rule.form_id] || new Set()).add(rule.concept_uuid);
+    });
     return {
         conceptUuids,
         visitConceptUuids,
+        historyConcepts,
+        // {form id: Set of the concepts that form carries}, when the caller knows. A visit is then
+        // only opened for the questions its own form can answer.
+        formConcepts,
+        visitConceptsByForm: {},
         occupancyConceptUuid,
         resolveAnswer,
         dateConcepts,
@@ -100,9 +111,28 @@ function subjectRow(subject, plan) {
     };
 }
 
+const NONE = new Set();
+
+// The concepts worth reading on a visit of this form: the offered questions the form carries (all of
+// them when nobody said what it carries), plus whatever a follow-up rule reads from it. Worked out
+// once per form, because it is asked for every row.
+function visitConcepts(plan, id) {
+    if (!plan.visitConceptsByForm[id]) {
+        const carried = _.get(plan.formConcepts, id);
+        const answers = carried
+            ? new Set([...plan.visitConceptUuids].filter(uuid => carried.has(uuid)))
+            : plan.visitConceptUuids;
+        const history = plan.historyConcepts[id] || NONE;
+        plan.visitConceptsByForm[id] = {answers, history,
+            all: history.size > 0 ? new Set([...answers, ...history]) : answers};
+    }
+    return plan.visitConceptsByForm[id];
+}
+
 function visitRow({id, subjectUuid, entity, dateField, rank, plan}) {
-    const {answers, dates} = readObservations(entity, plan.visitConceptUuids, plan.dateConcepts[id]);
-    return {
+    const wanted = visitConcepts(plan, id);
+    const {answers, dates} = readObservations(entity, wanted.all, plan.dateConcepts[id]);
+    const row = {
         subject: subjectUuid,
         id,
         rank,
@@ -112,6 +142,17 @@ function visitRow({id, subjectUuid, entity, dateField, rank, plan}) {
         answers,
         dates,
     };
+    if (wanted.history.size === 0) return row;
+    // A rule's question is kept apart, by answer name, and with when AVNI scheduled the visit for:
+    // it describes this one visit, where `answers` are folded into one answer per household.
+    row.answers = _.pickBy(answers, (value, uuid) => wanted.answers.has(uuid));
+    row.history = {};
+    wanted.history.forEach(uuid => {
+        if (_.has(answers, uuid)) row.history[uuid] = labelAnswer(answers[uuid], plan.resolveAnswer);
+    });
+    row.earliest = timeOf(entity.earliestVisitDateTime);
+    row.max = timeOf(entity.maxVisitDateTime);
+    return row;
 }
 
 export const RANK = {registration: 0, enrolment: 1, visit: 2};

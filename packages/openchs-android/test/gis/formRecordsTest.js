@@ -212,3 +212,45 @@ describe("buildRecords folding answers", () => {
         assert.deepEqual(out[0].forms, {}, "but its form entry is still left out");
     });
 });
+
+// What a follow-up rule reads: every filled visit's answer, and the visits AVNI has scheduled.
+describe("buildRecords keeping a follow-up form's history", () => {
+    const FOLLOW_UP = "penc:Family Member:Menstrual hygiene:Menstrual hygiene Follow-up";
+    const definitions = {forms: [{id: FOLLOW_UP, kind: "penc", subject_type: "Family Member",
+        program: "Menstrual hygiene", encounter_type: "Menstrual hygiene Follow-up", rollup: "member"}],
+        followUps: [{id: "followup:1", form_id: FOLLOW_UP, concept_uuid: "c-used",
+            starts_with_form_id: MHM, starts_with_date_concept_uuid: CUP}]};
+    const followUp = (date, answer, extra = {}) => ({subject: "m1", id: FOLLOW_UP, rank: RANK.visit,
+        date: date ? time(date) : null, cancelDate: null, answers: {}, dates: {},
+        history: answer ? {"c-used": answer} : {}, earliest: null, max: null, ...extra});
+    const build = visits => buildRecords({subjects: [subject("h1", "12")], visits,
+        memberLinks: [{group: "h1", member: "m1"}], definitions, yieldFn: async () => {}});
+
+    it("keeps each filled visit's answer with its date", async () => {
+        const [record] = await build([followUp("2026-10-01", "No"), followUp("2026-11-01", "Yes")]);
+        assert.deepEqual(record.members[0].forms[FOLLOW_UP].history, [
+            {date: time("2026-10-01"), answers: {"c-used": "No"}},
+            {date: time("2026-11-01"), answers: {"c-used": "Yes"}},
+        ]);
+    });
+
+    it("keeps a visit that is scheduled and not yet made, apart from the filled ones", async () => {
+        const scheduled = followUp(null, null, {earliest: time("2026-12-01"), max: time("2026-12-08")});
+        const [record] = await build([followUp("2026-11-01", "Yes"), scheduled]);
+        const entry = record.members[0].forms[FOLLOW_UP];
+        assert.deepEqual(entry.scheduled, [{earliest: time("2026-12-01"), max: time("2026-12-08")}]);
+        assert.equal(entry.history.length, 1);
+    });
+
+    it("drops a cancelled visit from both", async () => {
+        const cancelled = followUp(null, null, {cancelDate: time("2026-12-02"), earliest: time("2026-12-01")});
+        const [record] = await build([cancelled]);
+        const entry = record.members[0].forms[FOLLOW_UP];
+        assert.isUndefined(entry.scheduled);
+        assert.isUndefined(entry.history);
+    });
+
+    it("reads the date that says who is followed up, even when no date filter asks for it", () => {
+        assert.deepEqual([...dateConceptsByForm(definitions)[MHM]], [CUP]);
+    });
+});
