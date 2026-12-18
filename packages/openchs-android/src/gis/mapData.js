@@ -134,7 +134,7 @@ function countAnswers(records) {
 // are written in answer names. The server's menu, when it sends one, then decides the order, the
 // names and what is hidden; without one the order below stands.
 export function buildFilterCatalog({concepts, statusMap, canViewAnswers = true, customDefinitions = null, records = [],
-                                    answerName = null}) {
+                                    answerName = null, mapFilters = []}) {
     const filters = [];
     const duplicates = duplicateCount(statusMap);
     if (duplicates > 0) {
@@ -152,7 +152,7 @@ export function buildFilterCatalog({concepts, statusMap, canViewAnswers = true, 
             if (count > 0) filters.push({key: concept.uuid, label: concept.name, kind: "concept", concept, count});
         });
     }
-    return {filters: arrangeFilters(filters, _.get(customDefinitions, "menu")), records};
+    return {filters: arrangeFilters(filters, _.get(customDefinitions, "menu"), mapFilters), records};
 }
 
 // Exactly the concepts an admin ticked on the GIS server (get_structures_for_avni "map_filters"),

@@ -27,17 +27,38 @@ export function menuKey(filter) {
     }
 }
 
-export function arrangeFilters(filters, menu) {
+const norm = text => _.toLower(_.trim(String(text || "")));
+
+// `mapFilters` are the questions the server chose ({concept_uuid, concept_name}). The phone finds a
+// question by name when its own concept uuid differs from the server's; such a question is still
+// placed by the menu line that names the server's uuid.
+export function arrangeFilters(filters, menu, mapFilters = []) {
     if (!_.isArray(menu) || _.isEmpty(menu)) return filters;
+    try {
+        return arrange(filters, _.filter(menu, line => _.isObject(line) && _.isString(line.key)), mapFilters);
+    } catch (e) {
+        return filters;  // a menu that cannot be read leaves the app's own order, never an empty list
+    }
+}
+
+function arrange(filters, menu, mapFilters) {
     const byKey = _.keyBy(filters, menuKey);
-    const mentioned = new Set(_.map(menu, "key"));
+    const byName = _.keyBy(_.filter(filters, {kind: "concept"}), filter => norm(_.get(filter, "concept.name")));
+    _.forEach(mapFilters, ({concept_uuid, concept_name}) => {
+        const key = `concept:${concept_uuid}`;
+        const found = byName[norm(concept_name)];
+        if (!byKey[key] && found) byKey[key] = found;
+    });
+    const mentioned = new Set();
+    _.forEach(menu, line => { if (byKey[line.key]) mentioned.add(byKey[line.key].key); });
     const groups = [];        // [{heading, filters}] where a heading first appears; "" is a group of one
     const byHeading = {};
     _.forEach(menu, line => {
         const filter = byKey[line.key];
         if (!filter || line.show === false) return;
-        const heading = _.trim(line.heading);
-        const placed = {...filter, label: _.trim(line.label) || filter.label, heading};
+        const heading = _.isString(line.heading) ? _.trim(line.heading) : "";
+        const label = _.isString(line.label) ? _.trim(line.label) : "";
+        const placed = {...filter, label: label || filter.label, heading};
         if (!heading) {
             groups.push({heading, filters: [placed]});
         } else if (byHeading[heading]) {
@@ -47,7 +68,7 @@ export function arrangeFilters(filters, menu) {
             groups.push(byHeading[heading]);
         }
     });
-    const unlisted = _.filter(filters, filter => !mentioned.has(menuKey(filter)));
+    const unlisted = _.filter(filters, filter => !mentioned.has(filter.key));
     return [..._.flatMap(groups, "filters"), ...unlisted];
 }
 

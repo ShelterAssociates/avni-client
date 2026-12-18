@@ -113,3 +113,22 @@ describe("signature", () => {
         assert.equal(signature(undefined), "");
     });
 });
+
+describe("the built list kept in memory", () => {
+    const {recallCatalog, rememberCatalog} = require("../../src/gis/filterData");
+
+    it("keeps one list per slum, so an older one is let go", () => {
+        const store = {};
+        rememberCatalog(store, "slum-a", "k1", {filters: [1]});
+        rememberCatalog(store, "slum-a", "k2", {filters: [2]});
+        rememberCatalog(store, "slum-b", "k1", {filters: [3]});
+        assert.deepEqual(recallCatalog(store, "slum-a", "k2"), {filters: [2]});
+        assert.isNull(recallCatalog(store, "slum-a", "k1"));
+        assert.deepEqual(recallCatalog(store, "slum-b", "k1"), {filters: [3]});
+        assert.hasAllKeys(store, ["slum-a", "slum-b"]);
+    });
+
+    it("has nothing for a slum it never saw", () => {
+        assert.isNull(recallCatalog({}, "slum-a", "k1"));
+    });
+});

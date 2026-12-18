@@ -300,9 +300,17 @@ export function buildCustomCatalog({records, definitions, answerName = null}) {
         });
     }
     // What the office defined for itself comes after everything built in, until the menu says otherwise.
+    // One filter that cannot be worked out is left out on its own: it must never take the rest
+    // of the list down with it.
     _.forEach(definitions.ruleFilters, ruleFilter => {
+        let answerByKey;
+        try {
+            answerByKey = applyRuleFilter({records, filter: ruleFilter, definitions, answerName}).answerByKey;
+        } catch (e) {
+            return;
+        }
         push({key: ruleFilter.id, label: ruleFilter.label, kind: KIND.rule, ruleFilter, defaultWindow: "overall", hasDates: false},
-             applyRuleFilter({records, filter: ruleFilter, definitions, answerName}).answerByKey);
+             answerByKey);
     });
     return filters;
 }

@@ -1,6 +1,6 @@
 import {assert} from "chai";
 import {
-    applyRuleFilter, parseRuleFilters, readableRuleFilters, ruleConceptUuids, usableRuleFilters,
+    applyRuleFilter, localRuleFilters, parseRuleFilters, ruleConceptUuids, usableRuleFilters,
 } from "../../src/gis/ruleFilters";
 
 const SANITATION = "enc:Household:Sanitation";
@@ -301,8 +301,103 @@ describe("what a rule filter needs", () => {
         assert.deepEqual(usableRuleFilters([stuck, cups, large], {...all, followUpIds: new Set()}), [stuck, large]);
     });
 
+    const concept = (uuid, name) => ({uuid, name});
+    const readable = (...uuids) => uuids.map(uuid => concept(uuid, uuid));
+
     it("keeps a filter only when the worker may read every question it asks", () => {
-        assert.deepEqual(readableRuleFilters([stuck, cups, large], new Set([TOILET, AGREEMENT])), [stuck, cups]);
-        assert.deepEqual(readableRuleFilters([stuck, cups, large], new Set([MEMBERS])), [cups, large]);
+        assert.deepEqual(localRuleFilters([stuck, cups, large], readable(TOILET, AGREEMENT)), [stuck, cups]);
+        assert.deepEqual(localRuleFilters([stuck, cups, large], readable(MEMBERS)), [cups, large]);
+    });
+
+    it("reads a question the phone holds under another uuid by its name", () => {
+        const named = {id: "rule:4", label: "Named", rows: [{label: "No", all: [
+            {type: "answer", concept_uuid: "server-uuid", concept_name: "Do you have a toilet at home? ", op: "in", answers: ["No"]}]}]};
+        const [local] = localRuleFilters([named], [concept("phone-uuid", "Do you have a toilet at home?")]);
+        assert.equal(local.rows[0].all[0].concept_uuid, "phone-uuid");
+        assert.equal(named.rows[0].all[0].concept_uuid, "server-uuid", "the server's definition is left as it was");
+        assert.deepEqual(localRuleFilters([named], [concept("other", "Something else")]), []);
+    });
+});
+
+describe("applyRuleFilter - the admin's colours", () => {
+    const records = [house("1", {answers: {[TOILET]: NO}}), house("2", {answers: {[TOILET]: YES}}), house("3")];
+
+    it("keeps each row's own colour even when two rows share one", () => {
+        const filter = {id: "rule:1", label: "Toilets", rows: [
+            {label: "No toilet", color: "#C0392B", all: [answer(TOILET, "in", ["No"])]},
+            {label: "Has toilet", color: "#C0392B", all: [answer(TOILET, "in", ["Yes"])]},
+        ]};
+        assert.deepEqual(applyRuleFilter({records, filter, definitions, now: NOW, answerName}).answerColors,
+            {"No toilet": "#C0392B", "Has toilet": "#C0392B"});
+    });
+
+    it("gives a row without a colour one from the palette", () => {
+        const filter = {id: "rule:1", label: "Toilets", rows: [{label: "No toilet", all: [answer(TOILET, "in", ["No"])]}]};
+        assert.match(applyRuleFilter({records, filter, definitions, now: NOW, answerName}).answerColors["No toilet"], /^#[0-9A-F]{6}$/i);
+    });
+});
+
+describe("applyRuleFilter - odd input never throws", () => {
+    const records = [house("1", {answers: {[TOILET]: {unexpected: true}, [MEMBERS]: [3]}}), house("2"), {key: null}];
+    const odd = [
+        {type: "answer", concept_uuid: TOILET, op: "in"},
+        {type: "number", concept_uuid: MEMBERS, op: "gt"},
+        {type: "date", concept_uuid: AGREEMENT, op: "before", value: "nonsense"},
+        {type: "form", form_id: "enc:Household:Gone", op: "filled"},
+        {type: "form_date", form_id: "enc:Household:Gone", op: "older_days", value: 3},
+        {type: "stage", form_id: DAILY, op: "reached"},
+        {type: "stage", form_id: "penc:Gone", op: "in", stages: ["X"]},
+        {type: "follow_up", rule_id: "followup:404", op: "in", states: ["X"]},
+    ];
+    odd.forEach(condition => it(`survives ${condition.type} ${condition.op}`, () => {
+        assert.doesNotThrow(() => applyRuleFilter({records, filter: one(condition), definitions, now: NOW, answerName}));
+    }));
+});
+
+
+describe("parseRuleFilters - a malformed payload", () => {
+    it("drops what it cannot read and never throws", () => {
+        const good = {id: "rule:1", label: "Good", rows: [{label: "A", all: []}]};
+        const list = [good, null, 7, {id: "rule:2", label: "Null row", rows: [null]},
+            {id: "rule:3", label: "Bad all", rows: [{label: "A", all: "x"}]},
+            {id: "rule:4", label: "Null condition", rows: [{label: "A", all: [null]}]},
+            {id: "rule:5", label: "No row label", rows: [{all: []}]}];
+        assert.deepEqual(parseRuleFilters(list), [good]);
+        assert.deepEqual(parseRuleFilters("nonsense"), []);
+    });
+});
+
+describe("applyRuleFilter - whole days", () => {
+    const at = text => new Date(text).getTime();
+    const now = at("2026-12-17T10:00:00");
+    const date = (op, value) => ({type: "date", concept_uuid: AGREEMENT, op, value});
+    // A date answer is midnight of its day.
+    const records = [
+        house("today", {answers: {[AGREEMENT]: at("2026-12-17T00:00:00")}}),
+        house("yesterday", {answers: {[AGREEMENT]: at("2026-12-16T00:00:00")}}),
+        house("d30", {answers: {[AGREEMENT]: at("2026-11-17T00:00:00")}}),
+        house("d31", {answers: {[AGREEMENT]: at("2026-11-16T00:00:00")}}),
+    ];
+    const keys = condition => Object.keys(applyRuleFilter({records, filter: one(condition), definitions, now, answerName}).answerByKey).sort();
+
+    it("counts a date exactly N days ago as within the last N days, not older", () => {
+        assert.deepEqual(keys(date("within_days", 30)), ["d30", "today", "yesterday"]);
+        assert.deepEqual(keys(date("older_days", 30)), ["d31"]);
+    });
+
+    it("takes the last 1 day as today and yesterday", () => {
+        assert.deepEqual(keys(date("within_days", 1)), ["today", "yesterday"]);
+    });
+});
+
+describe("applyRuleFilter - several cancelled stages", () => {
+    const WITHDRAWN = "c-withdrawn";
+    const withTwo = {...definitions, stages: [...definitions.stages,
+        {id: "stage:4", form_id: DAILY, label: "Withdrawn", concept_uuid: WITHDRAWN, kind: "cancelled", order: 95}]};
+    it("names the cancelled stage the house actually has", () => {
+        const records = [house("1", {forms: {[DAILY]: filled("2026-06-01", {[AGREEMENT]: time("2026-05-01"), [WITHDRAWN]: time("2026-06-01")})}})];
+        const result = applyRuleFilter({records, filter: one({type: "stage", form_id: DAILY, op: "in", stages: ["Withdrawn"]}),
+            definitions: withTwo, now: NOW, answerName});
+        assert.deepEqual(result.answerByKey, {1: "Match"});
     });
 });

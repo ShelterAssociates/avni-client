@@ -47,6 +47,17 @@ export function signature(value) {
     return `${text.length}.${hash}`;
 }
 
+// The list built in memory, one per slum. Each holds the slum's records, tens of thousands of them
+// on a large slum, so a list built for older data is let go instead of being kept for the session.
+export function rememberCatalog(store, avniUuid, key, catalog) {
+    store[avniUuid] = {key, catalog};
+}
+
+export function recallCatalog(store, avniUuid, key) {
+    const held = store[avniUuid];
+    return held && held.key === key ? held.catalog : null;
+}
+
 export function isFresh(stored, key) {
     return _.isObject(stored) && stored.key === key && _.isArray(stored.records);
 }

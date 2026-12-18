@@ -40,7 +40,8 @@ export function splitStages(stages) {
 // wins over any progress stage, because an abandoned agreement is not progress.
 export function reachedStage(entry, {progress, cancelled}, window) {
     if (!entry) return null;
-    if (_.some(cancelled, stage => _.isFinite(entry.dates[stage.concept_uuid]))) return _.first(cancelled);
+    const ended = _.find(cancelled, stage => _.isFinite(entry.dates[stage.concept_uuid]));
+    if (ended) return ended;
     return _.findLast(progress, stage => {
         const time = entry.dates[stage.concept_uuid];
         return _.isFinite(time) && inWindow(time, window);

@@ -14,7 +14,6 @@ import {anchorTime} from "./customFilterLabels";
 import {applyFollowUpFilter} from "./followUps";
 import {entriesFor, filledEntries, firstPerKey, reachedStage, splitStages} from "./formEntries";
 
-const DAY = 86400000;
 const WHEN = ["before", "after", "within_days", "older_days"];
 const MEMBERSHIP = ["in", "not_in"];
 
@@ -32,10 +31,16 @@ const KNOWN = {
 
 const conditionsOf = filter => _.flatMap(filter.rows, row => row.all || []);
 
-const understood = condition => _.includes(KNOWN[_.get(condition, "type")], _.get(condition, "op"));
+const understood = condition => _.isObject(condition) && _.includes(KNOWN[condition.type], condition.op);
 
+const wellFormedRow = row => _.isObject(row) && _.isString(row.label) && row.label !== ""
+    && (_.isNil(row.all) || _.isArray(row.all));
+
+// Anything malformed is dropped here, before it can reach code that would throw on it.
 export function parseRuleFilters(list) {
-    return _.filter(list, filter => _.isObject(filter) && filter.id && filter.label && !_.isEmpty(filter.rows)
+    if (!_.isArray(list)) return [];
+    return _.filter(list, filter => _.isObject(filter) && filter.id && filter.label
+        && _.isArray(filter.rows) && !_.isEmpty(filter.rows) && _.every(filter.rows, wellFormedRow)
         && _.every(conditionsOf(filter), understood));
 }
 
@@ -63,10 +68,23 @@ export function usableRuleFilters(ruleFilters, {formIds, stageFormIds, followUpI
 }
 
 // Only the filters whose every question sits on a form this worker may view, which is the same
-// rule the answer filters follow.
-export function readableRuleFilters(ruleFilters, conceptUuids) {
-    return _.filter(ruleFilters, filter => _.every(conditionsOf(filter),
-        condition => !condition.concept_uuid || conceptUuids.has(condition.concept_uuid)));
+// rule the answer filters follow. A question is found by uuid, else by name (the phone can hold a
+// concept under another uuid, as chosenConcepts allows), and the condition is then pointed at the
+// phone's own uuid so the records' answers are found.
+export function localRuleFilters(ruleFilters, readableConcepts) {
+    const byUuid = new Set(_.map(readableConcepts, "uuid"));
+    const nameKey = name => _.toLower(String(name || "").replace(/\s+/g, ""));
+    const byName = _.keyBy(readableConcepts, concept => nameKey(concept.name));
+    const local = condition => {
+        if (!condition.concept_uuid || byUuid.has(condition.concept_uuid)) return condition;
+        const found = condition.concept_name ? byName[nameKey(condition.concept_name)] : null;
+        return found ? {...condition, concept_uuid: found.uuid} : null;
+    };
+    return _.compact(_.map(ruleFilters, filter => {
+        const rows = _.map(filter.rows, row => ({...row, all: _.map(row.all || [], local)}));
+        if (_.some(rows, row => _.some(row.all, _.isNil))) return null;
+        return {...filter, rows};
+    }));
 }
 
 function timeOf(value) {
@@ -81,6 +99,21 @@ function dayBounds(text) {
     return {start: new Date(year, month - 1, day, 0, 0, 0, 0).getTime(), end: new Date(year, month - 1, day, 23, 59, 59, 999).getTime()};
 }
 
+// Days are whole calendar days on the phone: "in the last 30 days" is from the start of the day
+// 30 days ago to the end of today, so a date answered as exactly 30 days ago is inside, not older.
+function daysBack(now, days) {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - days);
+    return start.getTime();
+}
+
+function endOfToday(now) {
+    const end = new Date(now);
+    end.setHours(23, 59, 59, 999);
+    return end.getTime();
+}
+
 function timeMatches(time, {op, value}, now) {
     if (!_.isFinite(time)) return false;
     switch (op) {
@@ -89,9 +122,9 @@ function timeMatches(time, {op, value}, now) {
         case "after":
             return time > dayBounds(value).end;
         case "within_days":
-            return time >= now - value * DAY && time <= now;
+            return time >= daysBack(now, value) && time <= endOfToday(now);
         case "older_days":
-            return time < now - value * DAY;
+            return time < daysBack(now, value);
         default:
             return false;
     }
@@ -198,8 +231,14 @@ export function applyRuleFilter({records, filter, definitions, now = Date.now(),
         return row ? row.label : null;
     };
     const answerByKey = firstPerKey(records, label);
+    // The admin's colour is kept as given, even when two rows share it on purpose; only a row
+    // without one takes a palette colour.
     const ordered = _.uniq(_.map(filter.rows, "label"));
-    const preset = {};
-    _.forEach(filter.rows, row => { if (row.color && !preset[row.label]) preset[row.label] = row.color; });
-    return {answerByKey, answerColors: _.pick(assignAnswerColors(ordered, preset), _.uniq(_.values(answerByKey)))};
+    const chosen = {};
+    _.forEach(filter.rows, row => { if (row.color && !chosen[row.label]) chosen[row.label] = row.color; });
+    const palette = assignAnswerColors(_.reject(ordered, label => chosen[label]));
+    const shown = new Set(_.values(answerByKey));
+    const answerColors = {};
+    _.forEach(ordered, label => { if (shown.has(label)) answerColors[label] = chosen[label] || palette[label]; });
+    return {answerByKey, answerColors};
 }

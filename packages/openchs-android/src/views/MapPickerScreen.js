@@ -48,7 +48,7 @@ import {
 } from '../gis/mapData';
 import { formConceptsFor, registrationOnly, viewableForms } from '../gis/viewableForms';
 import { dropdownItems, hasHeadings } from '../gis/filterMenu';
-import { readableRuleFilters, ruleConceptUuids } from '../gis/ruleFilters';
+import { localRuleFilters, ruleConceptUuids } from '../gis/ruleFilters';
 
 const STATUS_FILTER = '__status__';
 const EXTRA_MESSAGES = {
@@ -414,9 +414,10 @@ class MapPickerScreen extends AbstractComponent {
         // a custom filter's rows - none of which change the stored records. So it is kept under the
         // definitions too: a menu edited on the server redraws the list from the file, with no sweep.
         const catalogKey = `${cacheKey}|${filterData.signature(customDefinitions)}`;
-        if (filterCatalogs[catalogKey]) {
-            this.setState({...filterCatalogs[catalogKey], filtersBuilt: true, filtersBuilding: false});
-            return filterCatalogs[catalogKey];
+        const remembered = filterData.recallCatalog(filterCatalogs, avniUuid, catalogKey);
+        if (remembered) {
+            this.setState({...remembered, filtersBuilt: true, filtersBuilding: false});
+            return remembered;
         }
         try {
             const t0 = Date.now();
@@ -437,8 +438,8 @@ class MapPickerScreen extends AbstractComponent {
             // sweep, without being offered as filters themselves.
             const readable = conceptsOnForms([forms.registration, ...forms.others]);
             if (customDefinitions) {
-                customDefinitions = {...customDefinitions, ruleFilters: readableRuleFilters(
-                    customDefinitions.ruleFilters, new Set(_.map(readable, 'uuid')))};
+                customDefinitions = {...customDefinitions, ruleFilters: localRuleFilters(
+                    customDefinitions.ruleFilters, readable)};
             }
             const asked = new Set(ruleConceptUuids(_.get(customDefinitions, 'ruleFilters')));
             const sweptConcepts = _.uniqBy([...concepts, ..._.filter(readable, concept => asked.has(concept.uuid))], 'uuid');
@@ -468,11 +469,12 @@ class MapPickerScreen extends AbstractComponent {
                 customDefinitions,
                 records,
                 answerName: uuid => _.get(conceptService.getConceptByUUID(uuid), 'name', null),
+                mapFilters: _.get(this.state.geojson, 'map_filters', []),
             });
             Perf.mark('map.filterCatalog', {ms: Date.now() - t0, filters: catalog.filters.length,
                 records: catalog.records.length, sweepMs, foldMs: Date.now() - catalogAt});
             catalog.customDefinitions = customDefinitions;
-            filterCatalogs[catalogKey] = catalog;
+            filterData.rememberCatalog(filterCatalogs, avniUuid, catalogKey, catalog);
             if (this.state.avniUuid === avniUuid) {
                 this.setState({...catalog, filtersBuilt: true, filtersBuilding: false});
             }

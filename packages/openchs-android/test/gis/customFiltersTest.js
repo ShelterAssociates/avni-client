@@ -644,3 +644,19 @@ describe("custom rule filters and the menu in the definitions", () => {
         assert.deepEqual(result.answerColors, {Missing: "#C0392B", Done: "#1F8A4C"});
     });
 });
+
+describe("a custom filter that fails", () => {
+    it("is left out, and every other filter is still offered", () => {
+        const withRules = parseDefinitions({custom_filters: {...payload.custom_filters, rule_filters: [
+            {id: "rule:1", label: "Good", rows: [{label: "Any", color: "#1F8A4C", all: []}]},
+            {id: "rule:2", label: "Bad", rows: [{label: "Any", color: "#1F8A4C", all: []}]},
+        ]}});
+        // A filter whose rows throw when read, as a malformed payload could.
+        Object.defineProperty(withRules.ruleFilters[1], "rows", {get: () => { throw new Error("broken"); }});
+        const records = [record("1", {[WATER]: entry()})];
+        const keys = _.map(buildCustomCatalog({records, definitions: withRules}), "key");
+        assert.include(keys, "rule:1");
+        assert.notInclude(keys, "rule:2");
+        assert.include(keys, `${KIND.completion}:${WATER}`);
+    });
+});

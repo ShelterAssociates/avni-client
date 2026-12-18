@@ -129,3 +129,30 @@ describe("hasHeadings", () => {
         assert.isTrue(hasHeadings(arrangeFilters(FILTERS, [line("duplicates", {heading: "Checks"})])));
     });
 });
+
+describe("arrangeFilters - questions the phone found by name", () => {
+    // chosenConcepts falls back to the question's name when the phone's concept uuid differs
+    // from the one the server holds; the menu names the server's uuid.
+    const phoneToilet = {key: "phone-uuid", label: "Do you have a toilet at home?", kind: "concept",
+        concept: {uuid: "phone-uuid", name: "Do you have a toilet at home?"}, count: 8};
+    const filters = [FILTERS[0], phoneToilet];
+    const mapFilters = [{concept_uuid: "server-uuid", concept_name: "Do you have a toilet at home? "}];
+
+    it("puts it where the menu puts the server's question", () => {
+        const arranged = arrangeFilters(filters, [line("concept:server-uuid", {heading: "Toilet at home"}), line("duplicates")], mapFilters);
+        assert.deepEqual(arranged.map(filter => [filter.label, filter.heading]),
+            [["Do you have a toilet at home?", "Toilet at home"], ["Duplicates", ""]]);
+    });
+
+    it("hides it when the menu hides the server's question", () => {
+        const arranged = arrangeFilters(filters, [line("concept:server-uuid", {show: false})], mapFilters);
+        assert.deepEqual(arranged.map(filter => filter.label), ["Duplicates"]);
+    });
+});
+
+describe("arrangeFilters - a menu it cannot read", () => {
+    it("leaves the list in the app's own order instead of failing", () => {
+        assert.deepEqual(arrangeFilters(FILTERS, [null, 7, {key: "duplicates", label: {}, heading: 3}]).map(f => f.key)[0], "__duplicates__");
+        assert.lengthOf(arrangeFilters(FILTERS, [null, 7]), FILTERS.length);
+    });
+});
